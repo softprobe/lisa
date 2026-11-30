@@ -25,6 +25,7 @@ class PolicyRecord:
     approved: bool
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    target_service_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,8 @@ class PolicyRule:
     approved: bool
     scope: str
     id: str = ""
+    target_service_name: str = ""
+    target_agent_name: str = ""
 
 
 def policy_id(ordinal: int) -> str:

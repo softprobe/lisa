@@ -33,9 +33,20 @@ class SlackNotifier:
         token = self.context.slack_token
         if not token:
             return {"status": "failed", "reason": "Slack bot token is not configured"}
+        target_service = str(evaluator.get("target_service_name") or "").strip()
+        target_agent = str(evaluator.get("target_agent_name") or "").strip()
+        target_line = (
+            f"Service: `{target_service}` · Agent: `{target_agent}`"
+            if target_service and target_agent
+            else f"Agent: `{target_agent}`"
+            if target_agent
+            else f"Service: `{target_service}`"
+            if target_service
+            else "Scope: `workspace`"
+        )
         text = (
             f":warning: *Lisa found an agent issue:* {evaluator['name']}\n"
-            f"Agent: `{evaluator['target_agent_name']}` · session: `{session_id}`\n"
+            f"{target_line} · session: `{session_id}`\n"
             f"{redact_text(str(result.get('rationale', 'Evaluation failed.')))}"
         )
         thread_ts = (

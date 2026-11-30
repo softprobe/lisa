@@ -58,7 +58,11 @@ class SessionEvaluationWorker:
         payload = message["message"]
         message_id = int(message["msg_id"])
         session_id = str(payload.get("session_id", ""))
+        service_name = str(payload.get("service_name", ""))
         agent_name = str(payload.get("agent_name", ""))
+        expected_services = payload.get("service_names")
+        expected_agents = payload.get("agent_names")
+        target_label = agent_name or service_name or session_id
         workspace_id = self.services.context.workspace_id()
         activity_id = str(uuid5(NAMESPACE_URL, f"lisa:pushed-session:{workspace_id}:{session_id}"))
         delivery_attempt = min(max(int(message.get("read_ct", 1)), 1), MAX_DELIVERIES)
@@ -71,33 +75,58 @@ class SessionEvaluationWorker:
                 self.queue.delete(message_id)
                 return
             self.services.activity_store.create_activity(
-                title=f"Evaluate session {session_id} for {agent_name}",
+                title=f"Evaluate session {session_id} for {target_label}",
                 source="session_push",
                 kind="session_evaluation",
                 activity_id=activity_id,
                 context_path=f"activities/{activity_id}",
-                agent_id=agent_name,
+                agent_id=agent_name or service_name,
             )
             stored = self.traces.load(session_id)
+            stored_services = list(stored.get("service_names", []))
+            stored_agents = list(stored.get("agent_names", []))
+            services_mismatch = (
+                stored_services != list(expected_services)
+                if expected_services is not None
+                else bool(service_name and service_name not in stored_services)
+            )
+            agents_mismatch = (
+                stored_agents != list(expected_agents)
+                if expected_agents is not None
+                else bool(agent_name and stored_agents != [agent_name])
+            )
             if (
-                stored["agent_names"] != [agent_name]
+                services_mismatch
+                or agents_mismatch
                 or stored.get("payload_hash") != payload.get("payload_hash")
             ):
                 raise ValueError("Queued evaluation does not match immutable session evidence")
             discovery_selected = bool(
                 self.policy_discovery
                 and self.policy_discovery.reserve_sample(
-                    session_id=session_id, agent_name=agent_name, activity_id=activity_id
+                    session_id=session_id,
+                    agent_name=agent_name,
+                    activity_id=activity_id,
+                    **({"service_name": service_name} if service_name else {}),
                 )
             )
+            eval_kwargs: dict = {
+                "activity_id": activity_id,
+                "failure_delivery_key": delivery_key,
+                "defer_activity_failure": True,
+                "policy_discovery_enabled": discovery_selected,
+            }
+            if service_name:
+                eval_kwargs["target_service_name"] = service_name
+            if "service_names" in payload or "service_names" in stored:
+                eval_kwargs["service_names"] = stored_services
+            if "agent_names" in payload or len(stored_agents) > 1 or not agent_name:
+                eval_kwargs["agent_names"] = stored_agents
             result = await asyncio.to_thread(
                 self.services.evaluations.evaluate_session,
                 agent_name,
                 session_id,
-                activity_id=activity_id,
-                failure_delivery_key=delivery_key,
-                defer_activity_failure=True,
-                policy_discovery_enabled=discovery_selected,
+                **eval_kwargs,
             )
             if result.get("status") in {"error", "evaluation_error"}:
                 raise RuntimeError(self._evaluation_failure_reason(result))
@@ -111,6 +140,7 @@ class SessionEvaluationWorker:
                         activity_id=activity_id,
                         agent_name=agent_name,
                         signal=item["policy_gap_signal"],
+                        **({"service_name": service_name} if service_name else {}),
                     )
                     if signal_was_returned:
                         break

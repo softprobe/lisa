@@ -74,6 +74,7 @@ class FailureService:
                         key: item.get(key)
                         for key in (
                             "name",
+                            "target_service_name",
                             "target_agent_name",
                             "session_id",
                             "rationale",

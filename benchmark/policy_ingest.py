@@ -127,7 +127,12 @@ def build_otlp_trace_export(
     return {
         "resourceSpans": [
             {
-                "resource": {"attributes": [_string_attribute("service.name", agent_name)]},
+                "resource": {
+                    "attributes": [
+                        _string_attribute("service.name", agent_name),
+                        _string_attribute("agent.name", agent_name),
+                    ]
+                },
                 "scopeSpans": [
                     {
                         "scope": {"name": "lisa.policy.evaluation.dataset"},

@@ -82,15 +82,19 @@ def test_lisa_internal_api_requires_service_token(client):
     assert response.status_code == 401
 
 
-def _otlp_session(session_id="pushed-session-1"):
+def _otlp_session(
+    session_id="pushed-session-1",
+    *,
+    service="checkout-service",
+    agent="checkout-agent",
+):
+    resource_attrs = [{"key": "service.name", "value": {"stringValue": service}}]
+    if agent:
+        resource_attrs.append({"key": "agent.name", "value": {"stringValue": agent}})
     return {
         "resourceSpans": [
             {
-                "resource": {
-                    "attributes": [
-                        {"key": "service.name", "value": {"stringValue": "checkout-agent"}}
-                    ]
-                },
+                "resource": {"attributes": resource_attrs},
                 "scopeSpans": [
                     {
                         "spans": [
@@ -116,7 +120,7 @@ def test_pushed_session_is_persisted_before_it_is_enqueued(client, tmp_path):
             self.messages = []
             self.sessions = set()
 
-        def send(self, session_id, *message):
+        def send(self, session_id, *message, **_kwargs):
             if session_id in self.sessions:
                 return False
             self.sessions.add(session_id)
@@ -137,11 +141,16 @@ def test_pushed_session_is_persisted_before_it_is_enqueued(client, tmp_path):
     assert response.status_code == 202
     assert response.json() == {
         "session_id": "pushed-session-1",
+        "service_name": "checkout-service",
+        "service_names": ["checkout-service"],
         "agent_name": "checkout-agent",
+        "agent_names": ["checkout-agent"],
         "status": "queued",
     }
     stored = services.session_traces.load("pushed-session-1")
     assert stored["span_count"] == 1
+    assert stored["service_names"] == ["checkout-service"]
+    assert stored["agent_names"] == ["checkout-agent"]
     assert len(services.session_evaluation_queue.messages) == 1
     duplicate = client.post(
         "/internal/v1/session-traces", json=_otlp_session()
@@ -149,6 +158,27 @@ def test_pushed_session_is_persisted_before_it_is_enqueued(client, tmp_path):
     assert duplicate.status_code == 202
     assert duplicate.json()["status"] == "already_queued"
     assert len(services.session_evaluation_queue.messages) == 1
+
+
+def test_pushed_service_only_session_tracks_service_without_agent(client, tmp_path):
+    services = client.app.state.workspace_services
+    response = client.post(
+        "/internal/v1/session-traces",
+        json=_otlp_session("service-only-pushed-1", service="billing-api", agent=None),
+    )
+
+    assert response.status_code == 202
+    assert response.json() == {
+        "session_id": "service-only-pushed-1",
+        "service_name": "billing-api",
+        "service_names": ["billing-api"],
+        "agent_name": "",
+        "agent_names": [],
+        "status": "queued",
+    }
+    stored = services.session_traces.load("service-only-pushed-1")
+    assert stored["service_names"] == ["billing-api"]
+    assert stored["agent_names"] == []
 
 
 def test_pushed_session_runs_through_postgres_queue_and_local_evaluator(client):

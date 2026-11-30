@@ -18,13 +18,29 @@ class SessionEvaluationQueue:
     def __init__(self, dsn: str):
         self.dsn = dsn
 
-    def send(self, session_id: str, agent_name: str, payload_hash: str) -> bool:
+    def send(
+        self,
+        session_id: str,
+        agent_name: str,
+        payload_hash: str,
+        *,
+        service_name: str = "",
+        service_names: list[str] | None = None,
+        agent_names: list[str] | None = None,
+    ) -> bool:
+        body: dict[str, Any] = {
+            "session_id": session_id,
+            "agent_name": agent_name,
+            "payload_hash": payload_hash,
+        }
+        if service_name:
+            body["service_name"] = service_name
+        if service_names is not None:
+            body["service_names"] = list(service_names)
+        if agent_names is not None:
+            body["agent_names"] = list(agent_names)
         message = json.dumps(
-            {
-                "session_id": session_id,
-                "agent_name": agent_name,
-                "payload_hash": payload_hash,
-            },
+            body,
             sort_keys=True,
             separators=(",", ":"),
         )

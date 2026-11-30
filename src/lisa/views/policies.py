@@ -6,7 +6,13 @@ from ..models.policies import PolicyRecord, policy_id_sort_key
 def render_policy_records(records: list[PolicyRecord], scope: str) -> str:
     if not records:
         return "No policy exists yet."
-    title = "Workspace policies" if scope == "workspace" else "Agent policies"
+    title = (
+        "Workspace policies"
+        if scope == "workspace"
+        else "Service policies"
+        if scope == "service"
+        else "Agent policies"
+    )
     sections = [f"# {title}"]
     for record in sorted(records, key=lambda item: policy_id_sort_key(item.id)):
         approval = "yes" if record.approved else "no"
@@ -22,11 +28,14 @@ def render_policy_list(records: list[PolicyRecord]) -> list[str] | str:
         return "No policies exist yet."
     result = []
     for record in sorted(records, key=lambda item: policy_id_sort_key(item.id)):
-        applies_to = (
-            "all agents by default"
-            if record.scope == "workspace"
-            else f"{record.target_agent_name} only"
-        )
+        if record.scope == "workspace":
+            applies_to = "all agents by default"
+        elif record.scope == "service":
+            applies_to = f"service {record.target_service_name} only"
+        elif record.target_service_name:
+            applies_to = f"{record.target_service_name} · {record.target_agent_name} only"
+        else:
+            applies_to = f"{record.target_agent_name} only"
         result.append(
             f"{record.id} | {record.name} | Applies to: {applies_to} | "
             f"approved: {'yes' if record.approved else 'no'}"

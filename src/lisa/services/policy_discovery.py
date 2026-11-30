@@ -54,21 +54,30 @@ class PolicyDiscoveryService:
         self.gap_analyzer = gap_analyzer
         self.synthesizer = synthesizer
 
-    def reserve_sample(self, *, session_id: str, agent_name: str, activity_id: str) -> bool:
-        return self.repository.reserve_sample(
-            session_id=session_id, agent_name=agent_name, activity_id=activity_id,
-            hourly_limit=self.hourly_sample_limit, now=self.clock(),
-        )
+    def reserve_sample(
+        self, *, session_id: str, agent_name: str, activity_id: str, service_name: str = ""
+    ) -> bool:
+        kwargs = {
+            "session_id": session_id,
+            "agent_name": agent_name,
+            "activity_id": activity_id,
+            "hourly_limit": self.hourly_sample_limit,
+            "now": self.clock(),
+        }
+        if service_name:
+            kwargs["service_name"] = service_name
+        return self.repository.reserve_sample(**kwargs)
 
     def record_judge_signal(
-        self, *, session_id: str, activity_id: str, agent_name: str, signal: dict | None
+        self, *, session_id: str, activity_id: str, agent_name: str, signal: dict | None,
+        service_name: str = "",
     ) -> bool:
         if signal is None:
             return False
         parsed = PolicyGapSignal.model_validate(signal)
         if not parsed.detected:
             return True
-        self._save_signal(session_id, activity_id, agent_name, parsed)
+        self._save_signal(session_id, activity_id, agent_name, parsed, service_name=service_name)
         return True
 
     def review_pending_samples(self) -> int:
@@ -90,6 +99,7 @@ class PolicyDiscoveryService:
                         self._save_signal(
                             sample["session_id"], str(sample["activity_id"]),
                             sample["agent_name"], signal,
+                            service_name=str(sample.get("service_name", "")),
                         )
                 self.repository.mark_sample_reviewed(sample["session_id"])
                 reviewed += 1
@@ -100,7 +110,10 @@ class PolicyDiscoveryService:
                 )
         return reviewed
 
-    def _save_signal(self, session_id: str, activity_id: str, agent_name: str, signal):
+    def _save_signal(
+        self, session_id: str, activity_id: str, agent_name: str, signal,
+        *, service_name: str = "",
+    ):
         trajectory = self.sessions.get_trajectory(session_id)
         self.validate_references(signal.span_ids, {event["span_id"] for event in trajectory["events"]})
         cited = set(signal.span_ids)
@@ -118,11 +131,17 @@ class PolicyDiscoveryService:
             if item.get("payload") is not None:
                 encoded = json.dumps(item["payload"], ensure_ascii=False)
                 item["payload"] = redact_text(encoded)[:2_000]
-        return self.repository.save_signal(
-            session_id=session_id, activity_id=activity_id, agent_name=agent_name,
-            summary=redact_text(signal.summary)[:2_000], span_ids=signal.span_ids,
-            evidence=evidence,
-        )
+        kwargs = {
+            "session_id": session_id,
+            "activity_id": activity_id,
+            "agent_name": agent_name,
+            "summary": redact_text(signal.summary)[:2_000],
+            "span_ids": signal.span_ids,
+            "evidence": evidence,
+        }
+        if service_name:
+            kwargs["service_name"] = service_name
+        return self.repository.save_signal(**kwargs)
 
     def get_observation(self, observation_id: str):
         result = self.repository.get_observation(observation_id)
@@ -146,6 +165,7 @@ class PolicyDiscoveryService:
             policies = [
                 {
                     "id": item.id, "scope": item.scope,
+                    "target_service_name": item.target_service_name or "",
                     "target_agent_name": item.target_agent_name or "",
                     "name": item.name, "criteria": item.criteria,
                 }
@@ -207,6 +227,7 @@ class PolicyDiscoveryService:
         )
         return {"suggestion": suggestion, "policy": {
             "id": policy.id, "scope": policy.scope,
+            "target_service_name": policy.target_service_name,
             "target_agent_name": policy.target_agent_name, "name": policy.name,
             "criteria": policy.criteria, "approved": policy.approved,
         }}

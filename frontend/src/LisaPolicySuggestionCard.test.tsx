@@ -76,4 +76,39 @@ describe("LisaPolicySuggestionCard", () => {
     expect(html).not.toContain("Approve policy");
     expect(html).not.toContain("Discuss with Lisa");
   });
+
+  it("displays service and service+agent scopes clearly", () => {
+    const serviceHtml = renderToStaticMarkup(createElement(LisaPolicySuggestionCard, {
+      suggestion: {
+        ...suggestion,
+        scope: "service",
+        target_service_name: "checkout-api",
+        target_agent_name: "",
+        evidence: [{
+          ...suggestion.evidence[0],
+          service_name: "checkout-api",
+          agent_name: "",
+        }],
+      },
+      canReview: false, editing: false, editName: suggestion.name, editCriteria: suggestion.criteria,
+      busy: false, onApprove: vi.fn(), onDismiss: vi.fn(), onEdit: vi.fn(), onCancelEdit: vi.fn(),
+      onChangeName: vi.fn(), onChangeCriteria: vi.fn(), onOpenActivity: vi.fn(),
+    }));
+    expect(serviceHtml).toContain("Suggested for service checkout-api");
+    expect(serviceHtml).toContain("Session session-1 · service checkout-api");
+    expect(serviceHtml).not.toContain("· agent </small>");
+
+    const narrowedHtml = renderToStaticMarkup(createElement(LisaPolicySuggestionCard, {
+      suggestion: {
+        ...suggestion,
+        scope: "agent",
+        target_service_name: "travel-ota",
+        target_agent_name: "account-agent",
+      },
+      canReview: false, editing: false, editName: suggestion.name, editCriteria: suggestion.criteria,
+      busy: false, onApprove: vi.fn(), onDismiss: vi.fn(), onEdit: vi.fn(), onCancelEdit: vi.fn(),
+      onChangeName: vi.fn(), onChangeCriteria: vi.fn(), onOpenActivity: vi.fn(),
+    }));
+    expect(narrowedHtml).toContain("Suggested for travel-ota · account-agent");
+  });
 });

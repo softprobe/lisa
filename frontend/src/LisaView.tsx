@@ -721,7 +721,7 @@ export function LisaView({ api }: { api: LisaApi }) {
             <div className="tle-lisa-policy-grid">{policies.map((policy) => <article className="tle-lisa-rule-card" key={`${policy.scope}-${policy.id}`}>
               <div><h2>{policy.name}</h2><span className={`tle-lisa-approval ${policy.approved ? "approved" : "pending"}`}>{policy.approved ? "Approved" : "Not approved"}</span></div>
               <p>{policy.criteria}</p>
-              <small>{policy.scope === "agent" ? `Agent · ${policy.target_agent_name || "unnamed"}` : "Workspace"} · {policy.id}</small>
+              <small>{policy.scope === "service" ? `Service · ${policy.target_service_name || "unnamed"}` : policy.scope === "agent" ? `Agent · ${policy.target_service_name ? `${policy.target_service_name} · ` : ""}${policy.target_agent_name || "unnamed"}` : "Workspace"} · {policy.id}</small>
             </article>)}</div>
             {nextPolicyOffset !== null && <button className="tle-lisa-load-more" onClick={() => void refreshPolicies(nextPolicyOffset, true)} disabled={policiesLoading}>Load more policies</button>}
             <p className="tle-lisa-panel-note">Create and update policies in Lisa chat. Approve an updated policy with its unchanged readable policy ID.</p>

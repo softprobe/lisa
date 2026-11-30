@@ -59,11 +59,14 @@ def _policy_rows(markdown: str) -> list[dict[str, object]]:
 
 
 def seed_policy_document(policy_service, content: str, expected_content: str,
-                         scope: str = "workspace", agent_name: str = "") -> None:
+                         scope: str = "workspace", agent_name: str = "",
+                         service_name: str = "") -> None:
     """Seed an isolated benchmark/test catalog; never used by the Lisa runtime."""
     if len(content) > 20_000:
         raise ValueError("Policy seed Markdown must be at most 20000 characters")
-    target = policy_service._scope(scope, agent_name)
+    target_service, target_agent = policy_service._scope(scope, agent_name, service_name)
     expected = [] if expected_content.strip() in {"", "No policy exists yet."} else _policy_rows(expected_content)
     incoming = _policy_rows(content)
-    policy_service.repository.seed_scope(scope, target, expected, incoming)
+    policy_service.repository.seed_scope(
+        scope, target_agent, expected, incoming, target_service_name=target_service
+    )

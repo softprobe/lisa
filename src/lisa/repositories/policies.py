@@ -21,27 +21,63 @@ def _sql(name: str) -> str:
     return files("lisa").joinpath("sql", "policies", name).read_text(encoding="utf-8")
 
 
+def _lock_key(scope: str, target_service_name: str, target_agent_name: str) -> str:
+    if scope == "workspace":
+        return "workspace:"
+    if scope == "service":
+        return f"service:{target_service_name}"
+    if target_service_name:
+        return f"agent:{target_service_name}:{target_agent_name}"
+    return f"agent:{target_agent_name}"
+
+
 class InMemoryPolicyRepository:
     """Process-local fallback used only when a deployment has no database configured."""
 
     def __init__(self):
-        self._records: dict[tuple[str, str], dict[str, PolicyRecord]] = {}
+        self._records: dict[tuple[str, str, str], dict[str, PolicyRecord]] = {}
         self._lock = RLock()
         self._next_policy_ordinal = 1
 
     @staticmethod
-    def _key(scope: str, target_agent_name: str) -> tuple[str, str]:
-        return scope, target_agent_name if scope == "agent" else ""
+    def _key(
+        scope: str, target_agent_name: str, target_service_name: str = ""
+    ) -> tuple[str, str, str]:
+        if scope == "workspace":
+            return ("workspace", "", "")
+        if scope == "service":
+            return ("service", target_service_name, "")
+        return ("agent", target_service_name, target_agent_name)
 
-    def list_scope(self, scope: str, target_agent_name: str = "") -> list[PolicyRecord]:
+    def list_scope(
+        self, scope: str, target_agent_name: str = "", target_service_name: str = ""
+    ) -> list[PolicyRecord]:
         with self._lock:
-            rows = self._records.get(self._key(scope, target_agent_name), {})
+            rows = self._records.get(
+                self._key(scope, target_agent_name, target_service_name), {}
+            )
             return list(rows.values())
 
-    def list_rules(self, target_agent_name: str) -> list[PolicyRecord]:
+    def list_rules(
+        self, target_agent_name: str, target_service_name: str = ""
+    ) -> list[PolicyRecord]:
         with self._lock:
-            workspace = self._records.get(("workspace", ""), {})
-            agent = self._records.get(("agent", target_agent_name), {})
+            workspace = self._records.get(("workspace", "", ""), {})
+            service = (
+                self._records.get(("service", target_service_name, ""), {})
+                if target_service_name
+                else {}
+            )
+            agent = (
+                self._records.get(("agent", "", target_agent_name), {})
+                if target_agent_name
+                else {}
+            )
+            narrowed = (
+                self._records.get(("agent", target_service_name, target_agent_name), {})
+                if target_agent_name and target_service_name
+                else {}
+            )
 
             def effective(rows):
                 grouped: dict[str, list[PolicyRecord]] = {}
@@ -59,7 +95,9 @@ class InMemoryPolicyRepository:
                     for name, items in grouped.items()
                 }
             overlaid = effective(workspace)
+            overlaid.update(effective(service))
             overlaid.update(effective(agent))
+            overlaid.update(effective(narrowed))
             return list(overlaid.values())
 
     def list_all(self) -> list[PolicyRecord]:
@@ -87,8 +125,9 @@ class InMemoryPolicyRepository:
         target_agent_name: str,
         expected_rules: list[dict[str, Any]],
         incoming: list[dict[str, Any]],
+        target_service_name: str = "",
     ) -> list[PolicyRecord]:
-        key = self._key(scope, target_agent_name)
+        key = self._key(scope, target_agent_name, target_service_name)
         with self._lock:
             records = self._records.setdefault(key, {})
             current = list(records.values())
@@ -111,6 +150,7 @@ class InMemoryPolicyRepository:
                         name=item["name"],
                         criteria=item["criteria"],
                         approved=item["approved"],
+                        target_service_name=target_service_name or None,
                     )
                 else:
                     identifier = old.id
@@ -127,9 +167,16 @@ class InMemoryPolicyRepository:
                 records[identifier] = row
             return list(records.values())
 
-    def write_policy(self, scope: str, target_agent_name: str, name: str, criteria: str,
-                     policy_id: str | None = None) -> PolicyRecord:
-        key = self._key(scope, target_agent_name)
+    def write_policy(
+        self,
+        scope: str,
+        target_agent_name: str,
+        name: str,
+        criteria: str,
+        policy_id: str | None = None,
+        target_service_name: str = "",
+    ) -> PolicyRecord:
+        key = self._key(scope, target_agent_name, target_service_name)
         with self._lock:
             records = self._records.setdefault(key, {})
             if policy_id is not None:
@@ -152,7 +199,15 @@ class InMemoryPolicyRepository:
                 raise ValueError("A policy with this name already exists in this scope; update its ID")
             identifier = format_policy_id(self._next_policy_ordinal)
             self._next_policy_ordinal += 1
-            row = PolicyRecord(identifier, scope, target_agent_name or None, name, criteria, False)
+            row = PolicyRecord(
+                identifier,
+                scope,
+                target_agent_name or None,
+                name,
+                criteria,
+                False,
+                target_service_name=target_service_name or None,
+            )
             records[identifier] = row
             return row
 
@@ -204,17 +259,20 @@ class PostgresPolicyRepository:
             approved=row["approved"],
             created_at=row.get("created_at"),
             updated_at=row.get("updated_at"),
+            target_service_name=row.get("target_service_name"),
         )
 
     def create_approved_in_transaction(
         self, connection, *, scope: str, target_agent_name: str,
-        name: str, criteria: str,
+        name: str, criteria: str, target_service_name: str = "",
     ) -> PolicyRecord:
         """Create an approved policy using the caller's transaction."""
-        lock_key = f"{scope}:{target_agent_name}"
+        lock_key = _lock_key(scope, target_service_name, target_agent_name)
         connection.execute(_sql("lock_policy_scope.sql"), {"lock_key": lock_key})
         existing = connection.execute(_sql("list_policy_scope.sql"), {
-            "scope": scope, "target_agent_name": target_agent_name,
+            "scope": scope,
+            "target_service_name": target_service_name,
+            "target_agent_name": target_agent_name,
         }).fetchall()
         if any(row["name"] == name for row in existing):
             raise ValueError("A policy with this name already exists in this scope")
@@ -222,24 +280,36 @@ class PostgresPolicyRepository:
         ordinal = connection.execute(_sql("next_policy_ordinal.sql")).fetchone()["ordinal"]
         row = connection.execute(_sql("create_approved_policy.sql"), {
             "id": format_policy_id(ordinal), "scope": scope,
+            "target_service_name": target_service_name,
             "target_agent_name": target_agent_name, "name": name,
             "criteria": criteria,
         }).fetchone()
         return self._record(row)
 
-    def list_scope(self, scope: str, target_agent_name: str = "") -> list[PolicyRecord]:
+    def list_scope(
+        self, scope: str, target_agent_name: str = "", target_service_name: str = ""
+    ) -> list[PolicyRecord]:
         with self._connect() as connection:
             rows = connection.execute(
                 _sql("list_policy_scope.sql"),
-                {"scope": scope, "target_agent_name": target_agent_name or ""},
+                {
+                    "scope": scope,
+                    "target_service_name": target_service_name or "",
+                    "target_agent_name": target_agent_name or "",
+                },
             ).fetchall()
         return [self._record(row) for row in rows]
 
-    def list_rules(self, target_agent_name: str) -> list[PolicyRecord]:
+    def list_rules(
+        self, target_agent_name: str, target_service_name: str = ""
+    ) -> list[PolicyRecord]:
         with self._connect() as connection:
             rows = connection.execute(
                 _sql("list_applicable_policies.sql"),
-                {"target_agent_name": target_agent_name},
+                {
+                    "target_agent_name": target_agent_name or "",
+                    "target_service_name": target_service_name or "",
+                },
             ).fetchall()
         return [self._record(row) for row in rows]
 
@@ -263,13 +333,20 @@ class PostgresPolicyRepository:
         target_agent_name: str,
         expected_rules: list[dict[str, Any]],
         incoming: list[dict[str, Any]],
+        target_service_name: str = "",
     ) -> list[PolicyRecord]:
-        lock_key = f"{scope}:{target_agent_name if scope == 'agent' else ''}"
+        service = target_service_name or ""
+        agent = target_agent_name if scope == "agent" else ""
+        lock_key = _lock_key(scope, service, agent)
         with self._connect() as connection, connection.transaction():
             connection.execute(_sql("lock_policy_scope.sql"), {"lock_key": lock_key})
             rows = connection.execute(
                 _sql("list_policy_scope.sql"),
-                {"scope": scope, "target_agent_name": target_agent_name or ""},
+                {
+                    "scope": scope,
+                    "target_service_name": service,
+                    "target_agent_name": agent,
+                },
             ).fetchall()
             current = [self._record(row) for row in rows]
             if _policy_values(current) != _policy_values(expected_rules):
@@ -299,7 +376,8 @@ class PostgresPolicyRepository:
                     {
                         "id": identifier,
                         "scope": scope,
-                        "target_agent_name": target_agent_name or "",
+                        "target_service_name": service,
+                        "target_agent_name": agent,
                         "name": item["name"],
                         "criteria": item["criteria"],
                         "approved": item["approved"],
@@ -307,18 +385,35 @@ class PostgresPolicyRepository:
                 )
             saved = connection.execute(
                 _sql("list_policy_scope.sql"),
-                {"scope": scope, "target_agent_name": target_agent_name or ""},
+                {
+                    "scope": scope,
+                    "target_service_name": service,
+                    "target_agent_name": agent,
+                },
             ).fetchall()
         return [self._record(row) for row in saved]
 
-    def write_policy(self, scope: str, target_agent_name: str, name: str, criteria: str,
-                     policy_id: str | None = None) -> PolicyRecord:
-        lock_key = f"{scope}:{target_agent_name if scope == 'agent' else ''}"
+    def write_policy(
+        self,
+        scope: str,
+        target_agent_name: str,
+        name: str,
+        criteria: str,
+        policy_id: str | None = None,
+        target_service_name: str = "",
+    ) -> PolicyRecord:
+        service = target_service_name or ""
+        agent = target_agent_name if scope == "agent" else ""
+        lock_key = _lock_key(scope, service, agent)
         with self._connect() as connection, connection.transaction():
             connection.execute(_sql("lock_policy_scope.sql"), {"lock_key": lock_key})
             rows = connection.execute(
                 _sql("list_policy_scope.sql"),
-                {"scope": scope, "target_agent_name": target_agent_name or ""},
+                {
+                    "scope": scope,
+                    "target_service_name": service,
+                    "target_agent_name": agent,
+                },
             ).fetchall()
             if policy_id is not None:
                 selected = connection.execute(
@@ -327,14 +422,16 @@ class PostgresPolicyRepository:
                 if (
                     selected is None
                     or selected["scope"] != scope
-                    or selected["target_agent_name"] != (target_agent_name or "")
+                    or (selected.get("target_service_name") or "") != service
+                    or selected["target_agent_name"] != agent
                 ):
                     raise ValueError("Policy ID was not found in this scope")
                 changed = selected["name"] != name or selected["criteria"] != criteria
                 row = connection.execute(_sql("write_policy.sql"), {
                     "id": policy_id,
                     "scope": scope,
-                    "target_agent_name": target_agent_name or "",
+                    "target_service_name": service,
+                    "target_agent_name": agent,
                     "name": name,
                     "criteria": criteria,
                 }).fetchone()
@@ -352,7 +449,8 @@ class PostgresPolicyRepository:
                 row = connection.execute(_sql("create_policy.sql"), {
                     "id": format_policy_id(ordinal),
                     "scope": scope,
-                    "target_agent_name": target_agent_name or "",
+                    "target_service_name": service,
+                    "target_agent_name": agent,
                     "name": name,
                     "criteria": criteria,
                 }).fetchone()
@@ -363,7 +461,11 @@ class PostgresPolicyRepository:
             selected = connection.execute(_sql("get_policy_by_id.sql"), {"id": identifier}).fetchone()
             if selected is None:
                 raise ValueError("Policy ID was not found")
-            lock_key = f"{selected['scope']}:{selected['target_agent_name'] if selected['scope'] == 'agent' else ''}"
+            lock_key = _lock_key(
+                selected["scope"],
+                selected.get("target_service_name") or "",
+                selected["target_agent_name"] if selected["scope"] == "agent" else "",
+            )
             connection.execute(_sql("lock_policy_scope.sql"), {"lock_key": lock_key})
             selected = connection.execute(_sql("get_policy_by_id.sql"), {"id": identifier}).fetchone()
             if selected is None:
@@ -381,7 +483,11 @@ class PostgresPolicyRepository:
             ).fetchone()
             if selected is None:
                 raise ValueError("Policy ID was not found")
-            lock_key = f"{selected['scope']}:{selected['target_agent_name'] if selected['scope'] == 'agent' else ''}"
+            lock_key = _lock_key(
+                selected["scope"],
+                selected.get("target_service_name") or "",
+                selected["target_agent_name"] if selected["scope"] == "agent" else "",
+            )
             connection.execute(_sql("lock_policy_scope.sql"), {"lock_key": lock_key})
             selected = connection.execute(
                 _sql("lock_policy_for_update.sql"), {"id": identifier}
@@ -394,6 +500,7 @@ class PostgresPolicyRepository:
                 {
                     "id": identifier,
                     "scope": selected["scope"],
+                    "target_service_name": selected.get("target_service_name") or "",
                     "target_agent_name": selected["target_agent_name"],
                 },
             ).fetchone()

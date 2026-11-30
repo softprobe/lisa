@@ -119,7 +119,7 @@ def test_database_allowlist_matches_reader_role_grants():
     }
     expected_grants.update(
         {
-            "GRANT SELECT (id, scope, target_agent_name, name, criteria, approved, created_at, updated_at) "
+            "GRANT SELECT (id, scope, target_service_name, target_agent_name, name, criteria, approved, created_at, updated_at) "
             "ON lisa.policies TO {reader};",
             "GRANT SELECT ON lisa.readable_deployment TO {reader};",
         }

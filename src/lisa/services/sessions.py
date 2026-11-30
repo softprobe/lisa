@@ -27,6 +27,7 @@ class SessionService:
         user_id: str | None = None,
         model_name: str | None = None,
         agent_name: str | None = None,
+        service_name: str | None = None,
         roots_only: bool = True,
         order_by: str = "start_time",
         order: str = "desc",
@@ -42,13 +43,28 @@ class SessionService:
             summary = manifest["summary"]
             start_time = summary["start_time"] or manifest["received_at"]
             start_at = _parse_time(start_time)
-            agent = str(manifest["agent_name"])
+            raw_services = manifest.get("service_names")
+            services = (
+                [str(item) for item in raw_services if item]
+                if isinstance(raw_services, list)
+                else ([str(manifest["service_name"])] if manifest.get("service_name") else [])
+            )
+            raw_agents = manifest.get("agent_names")
+            agents = (
+                [str(item) for item in raw_agents if item]
+                if isinstance(raw_agents, list)
+                else ([str(manifest["agent_name"])] if manifest.get("agent_name") else [])
+            )
+            service = manifest.get("service_name") or (services[0] if services else None) or None
+            agent = manifest.get("agent_name") or (agents[0] if agents else None) or None
             errors = summary["error_count"]
             users = summary["user_ids"]
             models = summary["models"]
             if not start <= start_at <= end:
                 continue
-            if agent_name and agent_name != agent:
+            if service_name and service_name not in services:
+                continue
+            if agent_name and agent_name not in agents:
                 continue
             if user_id and user_id not in users:
                 continue
@@ -71,7 +87,10 @@ class SessionService:
                     "total_tokens": summary["total_tokens"],
                     "duration": summary["duration"],
                     "total_cost": None,
+                    "service_name": service,
+                    "service_names": services,
                     "agent_name": agent,
+                    "agent_names": agents,
                     "user_ids": users,
                     "models": models,
                 }
@@ -112,6 +131,7 @@ class SessionService:
             limitations.append("The session detail was bounded or truncated.")
         return {
             "session_id": session_detail.get("session_id", ""),
+            "service_names": session_detail.get("service_names", []),
             "agent_names": session_detail.get("agent_names", []),
             "trace_ids": list(
                 dict.fromkeys(str(span["trace_id"]) for span in spans if span.get("trace_id"))

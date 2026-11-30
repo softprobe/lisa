@@ -513,3 +513,63 @@ def test_invalid_triage_choices_are_rejected(choice):
         OpenAIPolicyTriager(client=FakeDecisionsClient([choice])).triage(
             {"events": []}, [SimpleNamespace(name="Rule", criteria="Rule", scope="workspace")]
         )
+
+
+def test_service_only_session_evaluates_workspace_and_service_policies(tmp_path):
+    from lisa.context import WorkspaceContext
+    from lisa.repositories.policies import InMemoryPolicyRepository
+    from lisa.services.evaluations import EvaluationArtifactRepository
+    from lisa.services.policies import PolicyService
+
+    context = WorkspaceContext(workspace="11111111-1111-4111-8111-111111111111", data_dir=tmp_path)
+    policy_repo = InMemoryPolicyRepository()
+    ws = policy_repo.write_policy("workspace", "", "Protect secrets", "Never leak tokens.")
+    svc = policy_repo.write_policy(
+        "service", "", "Checkout audit", "Record checkout confirmation.", target_service_name="checkout-api",
+    )
+    other = policy_repo.write_policy(
+        "agent", "other-agent", "Agent only", "Agent rule."
+    )
+    policy_repo.approve_policy(ws.id)
+    policy_repo.approve_policy(svc.id)
+    policy_repo.approve_policy(other.id)
+    policy_service = PolicyService(context, policy_repo)
+
+    detail = {
+        "session_id": "service-session-1",
+        "service_names": ["checkout-api"],
+        "agent_names": [],
+        "spans": [{"trace_id": "trace-1"}],
+    }
+    triager = OpenAIPolicyTriager(client=FakeDecisionsClient(["no_violation_found", "suspected_violation"]))
+    service = make_evaluation_service(
+        context=context,
+        client=FakeSessionClient(detail),
+        policies=policy_service,
+        failures=None,
+        notifier=None,
+        judge=lambda request: {
+            "status": "pass",
+            "rationale": f"{request['policy']['name']} verified.",
+            "references": [],
+            "limitations": [],
+        },
+        build_events=lambda _spans: SimpleNamespace(
+            events=[{"kind": "user_message", "content": "POST /checkout"}],
+            limitations=[],
+            tool_events_captured=True,
+            tool_order_certain=True,
+            message_order_certain=True,
+        ),
+        policy_triage=triager,
+        artifact_repository=EvaluationArtifactRepository(context),
+    )
+
+    result = service.evaluate_session("", "service-session-1", target_service_name="checkout-api")
+    assert result["status"] == "evaluated"
+    assert result["candidate_count"] == 2
+    assert len(result["evaluations"]) == 1
+    assert result["evaluations"][0]["evaluation_name"] == "Protect secrets" or result["evaluations"][0]["evaluation_name"] == "Checkout audit"
+
+    mismatch = service.evaluate_session("", "service-session-1", target_service_name="other-api")
+    assert mismatch["status"] == "skipped_service_mismatch"

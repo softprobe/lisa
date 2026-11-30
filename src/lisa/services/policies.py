@@ -22,18 +22,47 @@ class PolicyService:
             record.approved,
             record.scope,
             record.id,
+            target_service_name=record.target_service_name or "",
+            target_agent_name=record.target_agent_name or "",
         )
 
-    def approved_rules(self, target_agent_name: str) -> list[PolicyRule]:
-        return [self._record_rule(row) for row in self.repository.list_rules(target_agent_name)]
+    def approved_rules(
+        self, target_agent_name: str, target_service_name: str = ""
+    ) -> list[PolicyRule]:
+        rows = (
+            self.repository.list_rules(target_agent_name, target_service_name)
+            if target_service_name
+            else self.repository.list_rules(target_agent_name)
+        )
+        return [self._record_rule(row) for row in rows]
 
     @staticmethod
-    def _scope(scope: str, agent_name: str) -> str:
+    def _scope(
+        scope: str, agent_name: str = "", service_name: str = ""
+    ) -> tuple[str, str]:
+        normalized_agent = agent_name.strip()
+        normalized_service = service_name.strip()
         if scope == "workspace":
-            return ""
-        if scope == "agent" and agent_name.strip():
-            return agent_name.strip()
-        raise ValueError("Use workspace scope or provide the exact agent name for agent scope")
+            if normalized_agent or normalized_service:
+                raise ValueError(
+                    "Use workspace scope without service or agent filters"
+                )
+            return "", ""
+        if scope == "service":
+            if not normalized_service or normalized_agent:
+                raise ValueError(
+                    "Provide the exact service name without an agent name for service scope"
+                )
+            return normalized_service, ""
+        if scope == "agent":
+            if not normalized_agent:
+                raise ValueError(
+                    "Use workspace scope, service scope, or provide the exact agent name for agent scope"
+                )
+            return normalized_service, normalized_agent
+        raise ValueError(
+            "Use workspace scope, service scope, or provide the exact agent name for agent scope"
+        )
 
     def list_policy_records(self) -> list[PolicyRecord]:
         """Return active policy rows; the controller chooses their presentation."""
@@ -56,12 +85,19 @@ class PolicyService:
         return page, next_offset
 
     def read_policy_records(
-        self, scope: str = "workspace", agent_name: str = ""
+        self, scope: str = "workspace", agent_name: str = "", service_name: str = ""
     ) -> list[PolicyRecord]:
-        """Read workspace policy by default, or one agent's rules by exact name."""
-        target_agent_name = self._scope(scope, agent_name)
+        """Read workspace policy by default, or one service/agent scope by exact name."""
+        target_service_name, target_agent_name = self._scope(scope, agent_name, service_name)
+        rows = (
+            self.repository.list_scope(
+                scope, target_agent_name, target_service_name=target_service_name
+            )
+            if target_service_name
+            else self.repository.list_scope(scope, target_agent_name)
+        )
         return sorted(
-            self.repository.list_scope(scope, target_agent_name),
+            rows,
             key=lambda row: policy_id_sort_key(row.id),
         )
 
@@ -78,33 +114,38 @@ class PolicyService:
 
     def approve_discovery_suggestion(
         self, *, connection, actor_id: str, scope: str, agent_name: str,
-        name: str, criteria: str,
+        name: str, criteria: str, service_name: str = "",
     ) -> PolicyRecord:
         """Create an active rule through the policy repository in a caller transaction."""
         self.require_owner_actor(actor_id)
-        target = self._scope(scope, agent_name)
+        target_service, target_agent = self._scope(scope, agent_name, service_name)
         name = redact_text(name).strip()
         criteria = redact_text(criteria).strip()
         if not name or len(name) > 200 or not criteria or len(criteria) > 20_000:
             raise ValueError("Policy name and criteria must be non-empty and within size limits")
         return self.repository.create_approved_in_transaction(
-            connection, scope=scope, target_agent_name=target,
-            name=name, criteria=criteria,
+            connection, scope=scope, target_agent_name=target_agent,
+            name=name, criteria=criteria, target_service_name=target_service,
         )
 
     def write_policy(
-        self, *, scope: str, agent_name: str, name: str, criteria: str,
-        policy_id: str | None = None,
+        self, *, scope: str, name: str, criteria: str,
+        agent_name: str = "", service_name: str = "", policy_id: str | None = None,
     ) -> PolicyRecord:
         self._require_owner_conversation()
-        target = self._scope(scope, agent_name)
+        target_service, target_agent = self._scope(scope, agent_name, service_name)
         name = redact_text(name).strip()
         criteria = redact_text(criteria).strip()
         if not name or len(name) > 200 or not criteria or len(criteria) > 20_000:
             raise ValueError("Policy name and criteria must be non-empty and within size limits")
         if policy_id and not is_policy_id(policy_id):
             raise ValueError("Use a human-readable policy ID such as P1.2 or P1.2.1")
-        return self.repository.write_policy(scope, target, name, criteria, policy_id)
+        if target_service:
+            return self.repository.write_policy(
+                scope, target_agent, name, criteria, policy_id,
+                target_service_name=target_service,
+            )
+        return self.repository.write_policy(scope, target_agent, name, criteria, policy_id)
 
     def approve_policy(self, policy_id: str) -> PolicyRecord:
         self._require_owner_conversation()

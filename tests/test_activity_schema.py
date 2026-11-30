@@ -31,7 +31,7 @@ def test_schema_has_direct_policy_approval():
     assert "lisa.activity_followups" not in schema
     assert "approved boolean NOT NULL DEFAULT false" in schema
     assert "^P1[.][1-9][0-9]*([.][1-9][0-9]*)?$" in schema
-    assert "UNIQUE (scope, target_agent_name, name)" in schema
+    assert "UNIQUE (scope, target_service_name, target_agent_name, name)" in schema
     assert "origin_slack_channel_id text" in schema
     assert "next_action_at timestamptz" in schema
 

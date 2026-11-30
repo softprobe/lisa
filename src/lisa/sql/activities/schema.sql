@@ -62,7 +62,8 @@ CREATE INDEX activities_parent_idx
 -- of truth, not a transient Lisa prompt cache.
 CREATE TABLE lisa.policies (
     id text PRIMARY KEY CHECK (id ~ '^P1[.][1-9][0-9]*([.][1-9][0-9]*)?$'),
-    scope text NOT NULL CHECK (scope IN ('workspace', 'agent')),
+    scope text NOT NULL CHECK (scope IN ('workspace', 'service', 'agent')),
+    target_service_name text NOT NULL DEFAULT '',
     target_agent_name text NOT NULL DEFAULT '',
     name text NOT NULL,
     criteria text NOT NULL,
@@ -70,14 +71,15 @@ CREATE TABLE lisa.policies (
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     CHECK (
-        (scope = 'workspace' AND target_agent_name = '') OR
+        (scope = 'workspace' AND target_service_name = '' AND target_agent_name = '') OR
+        (scope = 'service' AND target_service_name <> '' AND target_agent_name = '') OR
         (scope = 'agent' AND target_agent_name <> '')
     ),
-    UNIQUE (scope, target_agent_name, name)
+    UNIQUE (scope, target_service_name, target_agent_name, name)
 );
 
 CREATE INDEX policies_scope_agent_approved_idx
-    ON lisa.policies(scope, target_agent_name, approved);
+    ON lisa.policies(scope, target_service_name, target_agent_name, approved);
 
 -- Workspace QA history: the judge result and the policy snapshot/configuration
 -- used for that run, linked to the activity that requested it.
@@ -85,6 +87,7 @@ CREATE TABLE lisa.evaluation_runs (
     id uuid PRIMARY KEY,
     activity_id uuid NOT NULL REFERENCES lisa.activities(id) ON DELETE CASCADE,
     policy_id text NOT NULL,
+    target_service_name text NOT NULL DEFAULT '',
     target_agent_name text NOT NULL,
     session_id text NOT NULL,
     policy_name text NOT NULL,
@@ -337,7 +340,7 @@ FROM lisa.activity_context;
 
 CREATE VIEW lisa.readable_evaluations AS
 SELECT activity_id, session_id, policy_id, id AS evaluation_id,
-       target_agent_name, policy_name, verdict, score_id, started_at, finished_at
+       target_service_name, target_agent_name, policy_name, verdict, score_id, started_at, finished_at
 FROM lisa.evaluation_runs;
 
 CREATE VIEW lisa.readable_evaluation_triage AS
@@ -351,7 +354,8 @@ SELECT workspace_fingerprint FROM lisa.deployment;
 -- state and are exposed only through Lisa's purpose-built API projections.
 CREATE TABLE lisa.policy_discovery_samples (
     session_id text PRIMARY KEY,
-    agent_name text NOT NULL,
+    service_name text NOT NULL DEFAULT '',
+    agent_name text NOT NULL DEFAULT '',
     activity_id uuid NOT NULL REFERENCES lisa.activities(id) ON DELETE CASCADE,
     sampled_hour timestamptz NOT NULL,
     evaluation_complete boolean NOT NULL DEFAULT false,
@@ -369,7 +373,8 @@ CREATE TABLE lisa.policy_discovery_signals (
     session_id text NOT NULL UNIQUE
         REFERENCES lisa.policy_discovery_samples(session_id) ON DELETE CASCADE,
     activity_id uuid NOT NULL REFERENCES lisa.activities(id) ON DELETE CASCADE,
-    agent_name text NOT NULL,
+    service_name text NOT NULL DEFAULT '',
+    agent_name text NOT NULL DEFAULT '',
     summary text NOT NULL,
     span_ids jsonb NOT NULL,
     evidence jsonb NOT NULL,
@@ -386,7 +391,8 @@ CREATE TABLE lisa.policy_suggestions (
     candidate_hash text NOT NULL UNIQUE,
     name text NOT NULL,
     criteria text NOT NULL,
-    scope text NOT NULL CHECK (scope IN ('workspace', 'agent')),
+    scope text NOT NULL CHECK (scope IN ('workspace', 'service', 'agent')),
+    target_service_name text NOT NULL DEFAULT '',
     target_agent_name text NOT NULL DEFAULT '',
     rationale text NOT NULL,
     signal_ids jsonb NOT NULL,
@@ -398,7 +404,8 @@ CREATE TABLE lisa.policy_suggestions (
     reviewed_by text,
     created_at timestamptz NOT NULL DEFAULT now(),
     reviewed_at timestamptz,
-    CHECK ((scope = 'workspace' AND target_agent_name = '') OR
+    CHECK ((scope = 'workspace' AND target_service_name = '' AND target_agent_name = '') OR
+           (scope = 'service' AND target_service_name <> '' AND target_agent_name = '') OR
            (scope = 'agent' AND target_agent_name <> ''))
 );
 CREATE INDEX policy_suggestions_pending_idx

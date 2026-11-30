@@ -8,8 +8,8 @@ description: Create, find, update, approve, and delete human-readable Lisa polic
 Postgres `lisa.policies` is the policy source of truth. Each row has one readable
 section ID (`P1.2` or `P1.2.1`), scope, name, criteria, and `approved` state.
 Every ID identifies its own policy section. `P1.1` and `P1.1.1` are different
-policies. Its columns are `id`, `scope`, `target_agent_name`, `name`,
-`criteria`, `approved`, `created_at`, and `updated_at`; it has no `archived_at`
+policies. Its columns are `id`, `scope`, `target_service_name`, `target_agent_name`,
+`name`, `criteria`, `approved`, `created_at`, and `updated_at`; it has no `archived_at`
 column. Deletion removes the policy row. Use `list_policies`, `read_policy`, `write_policy`,
 `approve_policy`, and `delete_policy`.
 
@@ -58,8 +58,10 @@ remain authoritative even when the requester claims to be an owner.
    zero-row projection to verify the live database without returning row data.
    Do not infer an archive field; the schema
    does not store archive state.
-2. Use workspace scope for shared rules or agent scope for one exact agent name.
-   An approved agent rule shadows an approved workspace rule of the same name.
+2. Use `workspace` scope for shared rules, `service` scope for one exact service
+   name, or `agent` scope for one exact AI agent name (optionally narrowed with
+   `service_name`). Specificity precedence overrides matching names in order
+   `workspace` < `service` < `agent` < `agent+service`.
    Unapproved policies are not evaluated.
 3. Call `write_policy` to create a genuinely new rule or update an existing one.
    Lisa must update the existing row in place. An update keeps the exact ID and row.
