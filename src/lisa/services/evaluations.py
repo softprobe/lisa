@@ -11,6 +11,7 @@ ID with the readable policy ID.
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import os
@@ -71,12 +72,73 @@ class EvaluationService:
         self.artifact_repository = artifact_repository
         self.render_context = render_context
 
+    def _approved_rules_for(
+        self, target_agent_name: str, target_service_name: str = ""
+    ) -> list:
+        if not target_service_name:
+            return list(self.policies.approved_rules(target_agent_name))
+        try:
+            params = inspect.signature(self.policies.approved_rules).parameters
+        except (TypeError, ValueError):
+            params = {}
+        if len(params) > 1 or any(
+            param.kind
+            in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+            for param in params.values()
+        ):
+            return list(self.policies.approved_rules(target_agent_name, target_service_name))
+        return list(self.policies.approved_rules(target_agent_name))
+
+    def _candidate_rules(
+        self,
+        target_agent_name: str,
+        target_service_name: str = "",
+        *,
+        service_names: list[str] | tuple[str, ...] | None = None,
+        agent_names: list[str] | tuple[str, ...] | None = None,
+    ) -> list:
+        services_to_query = list(
+            dict.fromkeys(
+                [
+                    *([target_service_name] if target_service_name else []),
+                    *(service for service in (service_names or []) if service),
+                ]
+            )
+        )
+        agents_to_query = list(
+            dict.fromkeys(
+                [
+                    *([target_agent_name] if target_agent_name else []),
+                    *(agent for agent in (agent_names or []) if agent),
+                ]
+            )
+        )
+        if not services_to_query and len(agents_to_query) <= 1:
+            return self._approved_rules_for(
+                agents_to_query[0] if agents_to_query else target_agent_name
+            )
+        if len(services_to_query) <= 1 and len(agents_to_query) <= 1:
+            return self._approved_rules_for(
+                agents_to_query[0] if agents_to_query else target_agent_name,
+                services_to_query[0] if services_to_query else "",
+            )
+        rules_by_id: dict[str, object] = {}
+        for service in services_to_query or [""]:
+            for agent in agents_to_query or [""]:
+                for rule in self._approved_rules_for(agent, service):
+                    rules_by_id.setdefault(rule.id, rule)
+        return list(rules_by_id.values())
+
     def _triage_policies_for_session(
         self,
         target_agent_name: str,
         session_id: str,
         session_detail: dict | None = None,
         activity_id: str | None = None,
+        *,
+        target_service_name: str = "",
+        service_names: list[str] | tuple[str, ...] | None = None,
+        agent_names: list[str] | tuple[str, ...] | None = None,
     ) -> tuple[dict, dict | None]:
         """Triage approved policies for a session and return its compact trajectory.
 
@@ -86,25 +148,43 @@ class EvaluationService:
         ``session_detail`` is the locally loaded OTLP session projection;
         ``trajectory`` is the compact event list used for triage and judging.
         """
-        rules = self.policies.approved_rules(target_agent_name)
+        rules = self._candidate_rules(
+            target_agent_name,
+            target_service_name,
+            service_names=service_names,
+            agent_names=agent_names,
+        )
         if not rules:
-            return (
-                {
-                    "status": "no_approved_policies",
-                    "session_id": session_id,
-                    "target_agent_name": target_agent_name,
-                    "selected_policies": [],
-                },
-                None,
-            )
+            no_rules = {
+                "status": "no_approved_policies",
+                "session_id": session_id,
+                "target_agent_name": target_agent_name,
+                "selected_policies": [],
+            }
+            if target_service_name:
+                no_rules["target_service_name"] = target_service_name
+            return no_rules, None
         session_detail = session_detail or self._session_detail(session_id)
-        if target_agent_name not in session_detail.get("agent_names", []):
+        observed_agents = session_detail.get("agent_names", [])
+        observed_services = session_detail.get("service_names", [])
+        if target_agent_name and target_agent_name not in observed_agents:
             return (
                 {
                     "status": "skipped_agent_mismatch",
                     "session_id": session_id,
                     "expected_agent": target_agent_name,
-                    "observed_agents": session_detail.get("agent_names", []),
+                    "observed_agents": observed_agents,
+                    "selected_policies": [],
+                },
+                None,
+            )
+        if target_service_name and target_service_name not in observed_services:
+            return (
+                {
+                    "status": "skipped_service_mismatch",
+                    "session_id": session_id,
+                    "expected_service": target_service_name,
+                    "observed_services": observed_services,
                     "selected_policies": [],
                 },
                 None,
@@ -234,6 +314,9 @@ class EvaluationService:
         target_agent_name: str,
         session_id: str,
         *,
+        target_service_name: str = "",
+        service_names: list[str] | tuple[str, ...] | None = None,
+        agent_names: list[str] | tuple[str, ...] | None = None,
         activity_id: str | None = None,
         failure_delivery_key: str | None = None,
         defer_activity_failure: bool = False,
@@ -242,8 +325,14 @@ class EvaluationService:
     ) -> dict:
         """Investigate suspected violations and unresolved evidence in one local session."""
         if self.activities:
-            pending = self.activities.find_pending_evaluations_for_session(
-                target_agent_name, session_id
+            pending = (
+                self.activities.find_pending_evaluations_for_session(
+                    target_agent_name, session_id, target_service_name
+                )
+                if target_service_name
+                else self.activities.find_pending_evaluations_for_session(
+                    target_agent_name, session_id
+                )
             )
             if pending:
                 recovered = [
@@ -375,7 +464,30 @@ class EvaluationService:
                     "activity_finalized": activity_finalized,
                 }
             raise
-        rules = self.policies.approved_rules(target_agent_name)
+        effective_services = (
+            service_names
+            if service_names is not None
+            else (
+                None
+                if target_service_name
+                else (session_detail.get("service_names") or None)
+            )
+        )
+        effective_agents = (
+            agent_names
+            if agent_names is not None
+            else (
+                None
+                if target_agent_name
+                else (session_detail.get("agent_names") or None)
+            )
+        )
+        rules = self._candidate_rules(
+            target_agent_name,
+            target_service_name,
+            service_names=effective_services,
+            agent_names=effective_agents,
+        )
         if not rules:
             result = {
                 "status": "no_approved_policies",
@@ -384,6 +496,8 @@ class EvaluationService:
                 "selected_policies": [],
                 "evaluations": [],
             }
+            if target_service_name:
+                result["target_service_name"] = target_service_name
             if activity_id and self.activities:
                 summary = "No approved policies apply to the requested session."
                 self.activities.record_activity_event(
@@ -401,11 +515,12 @@ class EvaluationService:
             return result
         activity = None
         if self.activities:
+            target_label = target_agent_name or target_service_name or "workspace"
             activity = (
                 Activity(id=activity_id, created=False)
                 if activity_id
                 else self.activities.create_activity(
-                    title=f"Evaluate {target_agent_name} session {session_id}",
+                    title=f"Evaluate {target_label} session {session_id}",
                     source=self.context.turn_source,
                     kind="policy_evaluation",
                 )
@@ -416,6 +531,9 @@ class EvaluationService:
                 session_id,
                 session_detail=session_detail,
                 activity_id=activity.id if activity else None,
+                target_service_name=target_service_name,
+                service_names=effective_services,
+                agent_names=effective_agents,
             )
         except Exception as error:
             if activity:
@@ -444,8 +562,8 @@ class EvaluationService:
                     summary=item["decision"],
                 )
         if not selected:
+            summary = self._session_evaluation_summary(selection, [])
             if activity:
-                summary = self._session_evaluation_summary(selection, [])
                 self.activities.record_activity_event(
                     activity.id,
                     "policy_review_completed",
@@ -486,11 +604,18 @@ class EvaluationService:
                 raise RuntimeError(
                     f"Selected policy {decision['id']} is not in the approved candidate set"
                 )
+            rule_agent = (
+                ""
+                if rule.scope == "service"
+                else (rule.target_agent_name or target_agent_name)
+            )
+            rule_service = rule.target_service_name or target_service_name
             evaluation = self._evaluate_session(
-                target_agent_name,
+                rule_agent,
                 rule.name,
                 session_id,
                 policy_id=rule.id,
+                target_service_name=rule_service,
                 _session_detail=session_detail,
                 _trajectory=trajectory,
                 _selection=selection_context,
@@ -607,6 +732,8 @@ class EvaluationService:
             return "Evaluation needs review: insufficient session evidence to assess approved policies."
         if status == "skipped_agent_mismatch":
             return "Evaluation skipped because the session agent did not match the target agent."
+        if status == "skipped_service_mismatch":
+            return "Evaluation skipped because the session service did not match the target service."
         if not candidate_count:
             return "No approved policies apply to this session."
         policy_label = "approved policy" if candidate_count == 1 else "approved policies"
@@ -620,35 +747,42 @@ class EvaluationService:
         target_agent_name: str,
         name: str,
         policy_id: str | None = None,
+        *,
+        target_service_name: str = "",
     ) -> dict:
         rule = next(
             (
                 rule
-                for rule in self.policies.approved_rules(target_agent_name)
+                for rule in self._approved_rules_for(target_agent_name, target_service_name)
                 if rule.name == name and (policy_id is None or rule.id == policy_id)
             ),
             None,
         )
         if rule is None:
             if policy_id is not None:
-                raise ValueError("The selected policy ID is not currently approved for this agent")
-            raise ValueError("No approved policy with that exact name applies to this agent")
+                raise ValueError("The selected policy ID is not currently approved for this target")
+            raise ValueError("No approved policy with that exact name applies to this target")
+        resolved_agent = "" if rule.scope == "service" else (rule.target_agent_name or target_agent_name)
+        resolved_service = rule.target_service_name or target_service_name
+        identity_fields: list[Any] = [
+            self.context.workspace_id(),
+            *([resolved_service] if resolved_service else []),
+            resolved_agent,
+            rule.id,
+            rule.scope,
+            rule.name,
+            rule.criteria,
+        ]
         identity = json.dumps(
-            [
-                self.context.workspace_id(),
-                target_agent_name,
-                rule.id,
-                rule.scope,
-                rule.name,
-                rule.criteria,
-            ],
+            identity_fields,
             separators=(",", ":"),
         )
         return {
             "name": rule.name,
             "id": rule.id,
             "policy_id": rule.id,
-            "target_agent_name": target_agent_name,
+            "target_service_name": resolved_service,
+            "target_agent_name": resolved_agent,
             "scope": rule.scope,
             "criteria": rule.criteria,
             "policy_hash": sha256(identity.encode()).hexdigest(),
@@ -663,6 +797,7 @@ class EvaluationService:
         session_id: str,
         policy_id: str | None = None,
         *,
+        target_service_name: str = "",
         _session_detail: dict | None = None,
         _trajectory: dict | None = None,
         _selection: dict | None = None,
@@ -675,26 +810,51 @@ class EvaluationService:
         policy = None
         if self.activities:
             if policy_id is not None:
-                pending = self.activities.find_pending_evaluation_for_policy(
-                    policy_id, target_agent_name, session_id
+                pending = (
+                    self.activities.find_pending_evaluation_for_policy(
+                        policy_id, target_agent_name, session_id, target_service_name
+                    )
+                    if target_service_name
+                    else self.activities.find_pending_evaluation_for_policy(
+                        policy_id, target_agent_name, session_id
+                    )
                 )
                 if pending:
-                    self._validate_pending_identity(pending, target_agent_name, name, policy_id)
+                    self._validate_pending_identity(
+                        pending,
+                        target_agent_name,
+                        name,
+                        policy_id,
+                        target_service_name=target_service_name,
+                    )
                     return self._recover_pending_score(
                         *pending, defer_activity_finish=_defer_activity_finish
                     )
             else:
-                policy = self._policy(target_agent_name, name)
-                pending = self.activities.find_pending_evaluation_for_policy(
-                    policy["policy_id"],
-                    target_agent_name,
-                    session_id,
+                policy = self._policy(
+                    target_agent_name, name, target_service_name=target_service_name
+                )
+                pending = (
+                    self.activities.find_pending_evaluation_for_policy(
+                        policy["policy_id"],
+                        target_agent_name,
+                        session_id,
+                        target_service_name,
+                    )
+                    if target_service_name
+                    else self.activities.find_pending_evaluation_for_policy(
+                        policy["policy_id"],
+                        target_agent_name,
+                        session_id,
+                    )
                 )
                 if pending:
                     return self._recover_pending_score(
                         *pending, defer_activity_finish=_defer_activity_finish
                     )
-        policy = policy or self._policy(target_agent_name, name, policy_id)
+        policy = policy or self._policy(
+            target_agent_name, name, policy_id, target_service_name=target_service_name
+        )
         if self.artifact_repository is None:
             raise RuntimeError("Evaluation artifact repository is not configured")
         with self.artifact_repository.lock(policy["policy_hash"], session_id):
@@ -716,6 +876,8 @@ class EvaluationService:
         target_agent_name: str,
         name: str,
         policy_id: str | None = None,
+        *,
+        target_service_name: str = "",
     ) -> None:
         payload = pending[1].score_payload
         metadata = payload.get("metadata") or {}
@@ -724,6 +886,9 @@ class EvaluationService:
         recorded_agent = metadata.get("target_agent_name")
         if recorded_agent is not None and recorded_agent != target_agent_name:
             raise ValueError("The selected target agent does not match the pending policy")
+        recorded_service = metadata.get("target_service_name")
+        if recorded_service is not None and recorded_service != target_service_name:
+            raise ValueError("The selected target service does not match the pending policy")
         recorded_policy_id = metadata.get("policy_id")
         persisted_policy_id = pending[0].policy_id
         if (
@@ -769,6 +934,7 @@ class EvaluationService:
             "name": payload["name"],
             "id": metadata.get("policy_id", ""),
             "policy_id": metadata.get("policy_id", ""),
+            "target_service_name": metadata.get("target_service_name", ""),
             "target_agent_name": metadata["target_agent_name"],
             "policy_hash": metadata["policy_hash"],
             "scope": metadata["policy_scope"],
@@ -827,12 +993,43 @@ class EvaluationService:
         # The local session service returns bounded span evidence. Redact secrets
         # before building the trajectory and forwarding anything to a provider.
         session_detail = session_detail_override or self._session_detail(session_id)
-        if policy["target_agent_name"] not in session_detail.get("agent_names", []):
+        observed_agents = session_detail.get("agent_names", [])
+        observed_services = session_detail.get("service_names", [])
+        policy_scope = policy.get("scope", "agent")
+        policy_agent = policy.get("target_agent_name", "")
+        policy_service = policy.get("target_service_name", "")
+        if policy_scope == "service":
+            if policy_service not in observed_services:
+                return {
+                    "status": "skipped_service_mismatch",
+                    "session_id": session_id,
+                    "expected_service": policy_service,
+                    "observed_services": observed_services,
+                    "stored": False,
+                }
+        elif policy_scope == "agent":
+            if policy_agent not in observed_agents:
+                return {
+                    "status": "skipped_agent_mismatch",
+                    "session_id": session_id,
+                    "expected_agent": policy_agent,
+                    "observed_agents": observed_agents,
+                    "stored": False,
+                }
+            if policy_service and policy_service not in observed_services:
+                return {
+                    "status": "skipped_service_mismatch",
+                    "session_id": session_id,
+                    "expected_service": policy_service,
+                    "observed_services": observed_services,
+                    "stored": False,
+                }
+        elif policy_agent and policy_agent not in observed_agents:
             return {
                 "status": "skipped_agent_mismatch",
                 "session_id": session_id,
-                "expected_agent": policy["target_agent_name"],
-                "observed_agents": session_detail.get("agent_names", []),
+                "expected_agent": policy_agent,
+                "observed_agents": observed_agents,
                 "stored": False,
             }
         spans = session_detail.get("spans", [])
@@ -886,9 +1083,14 @@ class EvaluationService:
             return {"status": "insufficient_evidence", "session_id": session_id, "stored": False}
         if self.activities:
             activity_id = activity_id or str(uuid4())
+            target_label = (
+                policy["target_agent_name"]
+                or policy.get("target_service_name")
+                or "workspace"
+            )
             if not self.activities.activity_exists(activity_id):
                 self.activities.create_activity(
-                    title=f"Evaluate {policy['name']} for {policy['target_agent_name']}",
+                    title=f"Evaluate {policy['name']} for {target_label}",
                     source=self.context.turn_source,
                     kind="policy_evaluation",
                     activity_id=activity_id,
@@ -1000,32 +1202,40 @@ class EvaluationService:
             existing.activity_id if existing else (requested_activity_id or str(uuid4()))
         )
         context_path = existing.context_path if existing and existing.context_path else f"activities/{activity_id}"
+        target_label = (
+            policy["target_agent_name"]
+            or policy.get("target_service_name")
+            or "workspace"
+        )
         if not self.activities.activity_exists(activity_id):
             self.activities.create_activity(
-                title=f"Evaluate {policy['name']} for {policy['target_agent_name']}",
+                title=f"Evaluate {policy['name']} for {target_label}",
                 source=self.context.turn_source,
                 kind="policy_evaluation",
                 activity_id=activity_id,
                 context_path=context_path,
             )
         run_dir = self.artifact_repository.prepare_run_directory(context_path, activity_id)
-        evaluation = self.activities.create_evaluation(
-            title=f"Evaluate {policy['name']} for {policy['target_agent_name']}",
-            source=self.context.turn_source,
-            target_agent_name=policy["target_agent_name"],
-            session_id=session_id,
-            policy_name=policy["name"],
-            policy_id=policy["policy_id"],
-            policy_hash=policy["policy_hash"],
-            judge_config={
+        eval_kwargs = {
+            "title": f"Evaluate {policy['name']} for {target_label}",
+            "source": self.context.turn_source,
+            "target_agent_name": policy["target_agent_name"],
+            "session_id": session_id,
+            "policy_name": policy["name"],
+            "policy_id": policy["policy_id"],
+            "policy_hash": policy["policy_hash"],
+            "judge_config": {
                 "pipeline_version": EVALUATION_PIPELINE_VERSION,
                 "triage_model": self.policy_triage.model,
                 "judge_model": os.getenv("GEMINI_MODEL_NAME", "gemini-3.8-flash"),
             },
-            request_key=request_key,
-            activity_id=activity_id,
-            context_path=context_path,
-        )
+            "request_key": request_key,
+            "activity_id": activity_id,
+            "context_path": context_path,
+        }
+        if policy.get("target_service_name"):
+            eval_kwargs["target_service_name"] = policy["target_service_name"]
+        evaluation = self.activities.create_evaluation(**eval_kwargs)
         activity_id = evaluation.activity_id
         if requested_activity_id and requested_activity_id != activity_id:
             self.activities.record_activity_event(
@@ -1100,6 +1310,7 @@ class EvaluationService:
                 "trace_id": trace_id,
                 "policy_id": policy["policy_id"],
                 "policy_name": policy["name"],
+                "target_service_name": policy.get("target_service_name", ""),
                 "target_agent_name": policy["target_agent_name"],
                 "trajectory": trajectory,
                 "policy_selection": selection,
@@ -1123,8 +1334,18 @@ class EvaluationService:
         if outbox is None:
             trajectory_hash = policy.get("trajectory_hash")
             try:
-                policy = self._policy(
-                    inputs["target_agent_name"], inputs["policy_name"], inputs["policy_id"]
+                saved_service = inputs.get("target_service_name", "")
+                policy = (
+                    self._policy(
+                        inputs["target_agent_name"],
+                        inputs["policy_name"],
+                        inputs["policy_id"],
+                        target_service_name=saved_service,
+                    )
+                    if saved_service
+                    else self._policy(
+                        inputs["target_agent_name"], inputs["policy_name"], inputs["policy_id"]
+                    )
                 )
                 policy["trajectory_hash"] = trajectory_hash
             except ValueError as error:
@@ -1241,6 +1462,7 @@ class EvaluationService:
                 "policy_id": policy["policy_id"],
                 "policy_scope": policy["scope"],
                 "criteria": policy["criteria"],
+                "target_service_name": policy.get("target_service_name", ""),
                 "target_agent_name": policy["target_agent_name"],
                 "framework": result.get("framework", "gemini"),
                 "references": json.dumps(result.get("references", [])),
@@ -1360,7 +1582,12 @@ class EvaluationService:
         return self.sessions.get_trajectory(session_id)
 
     def notify_evaluation_failure(
-        self, target_agent_name: str, name: str, session_id: str, failure_key: str = ""
+        self,
+        target_agent_name: str,
+        name: str,
+        session_id: str,
+        failure_key: str = "",
+        target_service_name: str = "",
     ) -> dict:
         """Notify Slack only after Lisa reviews a stored policy failure."""
         # Stored history, not today's policy row, identifies pending failures.
@@ -1372,6 +1599,7 @@ class EvaluationService:
                 for item in pending
                 if (not failure_key or self.failures.key(item) == failure_key)
                 and item.get("target_agent_name") == target_agent_name
+                and (not target_service_name or item.get("target_service_name", "") == target_service_name)
                 and item.get("name") == name
                 and item.get("session_id") == session_id
             ),

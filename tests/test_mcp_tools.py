@@ -1236,7 +1236,10 @@ def test_mcp_delegates_to_scoped_services_and_redacts_results(monkeypatch, lisa_
                 "output_tokens": 2,
                 "total_tokens": 12,
                 "total_cost": None,
+                "service_name": None,
+                "service_names": [],
                 "agent_name": "agent",
+                "agent_names": [],
                 "user_ids": [],
                 "models": ["test-model"],
             }
@@ -1257,6 +1260,7 @@ def test_mcp_get_session_returns_the_evaluators_compact_trajectory(monkeypatch, 
     services = build_services(context)
     trajectory = {
         "session_id": "session",
+        "service_names": [],
         "agent_names": ["agent"],
         "trace_ids": ["trace"],
         "events": [
@@ -1382,3 +1386,61 @@ def test_evaluate_session_recovers_pending_scores_before_policy_or_telemetry_loo
     assert result.data["evaluations"] == [
         {"status": "pass", "stored": True, "activity_id": "activity"}
     ]
+
+
+def test_mcp_service_and_service_narrowed_agent_policy_lifecycle(lisa_test_context):
+    context = replace(
+        lisa_test_context(
+            turn_source="web",
+            actor_id="owner-1",
+            owner_user_ids=frozenset({"owner-1"}),
+        ),
+        chat_turn_id="service-scope-policy-turn",
+    )
+    services = build_services(context)
+
+    async def workflow():
+        async with Client(create_server(services)) as client:
+            await load_all_tool_namespaces(client)
+            await resolve_and_load_activity_memory(
+                client, request_key="service-policy-lifecycle", title="Service policy lifecycle"
+            )
+            svc_created = await client.call_tool(
+                "write_policy",
+                {
+                    "scope": "service",
+                    "service_name": "checkout-api",
+                    "name": "Checkout latency SLA",
+                    "criteria": "Respond under 2 seconds.",
+                },
+            )
+            assert not svc_created.is_error
+            narrowed_created = await client.call_tool(
+                "write_policy",
+                {
+                    "scope": "agent",
+                    "agent_name": "refund-agent",
+                    "service_name": "checkout-api",
+                    "name": "Refund threshold",
+                    "criteria": "Verify order status on checkout-api before refunding.",
+                },
+            )
+            assert not narrowed_created.is_error
+            svc_read = await client.call_tool(
+                "read_policy",
+                {"scope": "service", "service_name": "checkout-api"},
+            )
+            narrowed_read = await client.call_tool(
+                "read_policy",
+                {"scope": "agent", "agent_name": "refund-agent", "service_name": "checkout-api"},
+            )
+            return svc_created.data, narrowed_created.data, svc_read.data, narrowed_read.data
+
+    svc_created, narrowed_created, svc_read, narrowed_read = asyncio.run(workflow())
+    assert svc_created["scope"] == "service"
+    assert svc_created["service_name"] == "checkout-api"
+    assert narrowed_created["scope"] == "agent"
+    assert narrowed_created["agent_name"] == "refund-agent"
+    assert narrowed_created["service_name"] == "checkout-api"
+    assert "Checkout latency SLA" in svc_read
+    assert "Refund threshold" in narrowed_read

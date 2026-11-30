@@ -568,9 +568,15 @@ def create_server(services: WorkspaceServices) -> FastMCP:
         name: str,
         session_id: str,
         failure_key: str = "",
+        target_service_name: str = "",
     ) -> dict:
         """Notify Slack only after Lisa reviews a stored policy failure."""
         require_task_activity_memory()
+        if target_service_name:
+            return services.evaluations.notify_evaluation_failure(
+                target_agent_name, name, session_id, failure_key,
+                target_service_name=target_service_name,
+            )
         return services.evaluations.notify_evaluation_failure(
             target_agent_name, name, session_id, failure_key
         )
@@ -588,10 +594,16 @@ def create_server(services: WorkspaceServices) -> FastMCP:
         return render_policy_list(services.policy_service.list_policy_records())
 
     @server.tool(tags={NAMESPACE_TAGS["policies"]})
-    def read_policy(scope: str = "workspace", agent_name: str = "") -> str:
-        """Read workspace policy by default, or one agent's rules by exact name."""
+    def read_policy(
+        scope: str = "workspace", agent_name: str = "", service_name: str = ""
+    ) -> str:
+        """Read workspace policy by default, or one service/agent rule set by exact name."""
         require_task_activity_memory()
-        records = services.policy_service.read_policy_records(scope, agent_name)
+        records = (
+            services.policy_service.read_policy_records(scope, agent_name, service_name)
+            if service_name
+            else services.policy_service.read_policy_records(scope, agent_name)
+        )
         return render_policy_records(records, scope)
 
     @server.tool(tags={NAMESPACE_TAGS["policies"]})
@@ -615,8 +627,14 @@ def create_server(services: WorkspaceServices) -> FastMCP:
         return services.policy_discovery.get_suggestion(suggestion_id)
 
     @server.tool(tags={NAMESPACE_TAGS["evaluation"]})
-    def evaluate_session(target_agent_name: str, session_id: str) -> dict[str, Any]:
+    def evaluate_session(
+        target_agent_name: str = "",
+        session_id: str = "",
+        target_service_name: str = "",
+    ) -> dict[str, Any]:
         """Triage approved policies for suspected violations and judge escalated policies."""
+        if not session_id.strip():
+            raise ValueError("session_id is required")
         activity_id = None
         if services.context.turn_source in {"web", "slack"}:
             if services.activity_store is None or not services.context.chat_turn_id:
@@ -625,11 +643,16 @@ def create_server(services: WorkspaceServices) -> FastMCP:
             if activity_id is None:
                 raise ValueError("Resolve the chat request before evaluating a session")
             require_task_activity_memory()
+        kwargs: dict[str, Any] = {
+            "activity_id": activity_id,
+            "defer_activity_finalization": activity_id is not None,
+        }
+        if target_service_name:
+            kwargs["target_service_name"] = target_service_name
         result = services.evaluations.evaluate_session(
             target_agent_name,
             session_id,
-            activity_id=activity_id,
-            defer_activity_finalization=activity_id is not None,
+            **kwargs,
         )
         return hide_evaluation_ids(redact_evidence(result))
 
@@ -821,22 +844,33 @@ def create_server(services: WorkspaceServices) -> FastMCP:
 
     @server.tool(tags={NAMESPACE_TAGS["policies"]})
     def write_policy(
-        scope: Literal["workspace", "agent"],
+        scope: Literal["workspace", "service", "agent"],
         name: str,
         criteria: str,
         agent_name: str = "",
+        service_name: str = "",
         policy_id: str | None = None,
     ) -> dict[str, Any]:
         """Create a policy or update the existing row selected by its readable ID."""
         require_task_activity_memory()
-        record = services.policy_service.write_policy(
-            scope=scope,
-            agent_name=agent_name,
-            name=name,
-            criteria=criteria,
-            policy_id=policy_id,
-        )
-        return {"policy_id": record.id, "name": record.name, "approved": record.approved}
+        kwargs: dict[str, Any] = {
+            "scope": scope,
+            "agent_name": agent_name,
+            "name": name,
+            "criteria": criteria,
+            "policy_id": policy_id,
+        }
+        if service_name:
+            kwargs["service_name"] = service_name
+        record = services.policy_service.write_policy(**kwargs)
+        return {
+            "policy_id": record.id,
+            "scope": record.scope,
+            "agent_name": record.target_agent_name or "",
+            "service_name": record.target_service_name or "",
+            "name": record.name,
+            "approved": record.approved,
+        }
 
     @server.tool(tags={NAMESPACE_TAGS["policies"]})
     def approve_policy(policy_id: str) -> dict[str, Any]:
@@ -965,6 +999,7 @@ def create_server(services: WorkspaceServices) -> FastMCP:
         has_errors: bool | None = None,
         user_id: str | None = None,
         model_name: str | None = None,
+        service_name: str | None = None,
         agent_name: str | None = None,
         roots_only: bool = True,
         order_by: Literal["start_time", "error_count", "duration", "total_tokens"] = "start_time",
@@ -974,19 +1009,22 @@ def create_server(services: WorkspaceServices) -> FastMCP:
     ) -> McpSessionSearchResponse:
         """Search bounded summaries for sessions stored in Lisa's local evidence store."""
         require_task_activity_memory()
-        result = services.sessions.search(
-            from_time=from_time,
-            to_time=to_time,
-            has_errors=has_errors,
-            user_id=user_id,
-            model_name=model_name,
-            agent_name=agent_name,
-            roots_only=roots_only,
-            order_by=order_by,
-            order=order,
-            limit=limit,
-            cursor=cursor,
-        )
+        kwargs: dict[str, Any] = {
+            "from_time": from_time,
+            "to_time": to_time,
+            "has_errors": has_errors,
+            "user_id": user_id,
+            "model_name": model_name,
+            "agent_name": agent_name,
+            "roots_only": roots_only,
+            "order_by": order_by,
+            "order": order,
+            "limit": limit,
+            "cursor": cursor,
+        }
+        if service_name is not None:
+            kwargs["service_name"] = service_name
+        result = services.sessions.search(**kwargs)
         return McpSessionSearchResponse.model_validate(redact_evidence(result))
 
     @server.tool(tags={NAMESPACE_TAGS["sessions"]})

@@ -24,6 +24,7 @@ class EvaluationRun:
     verdict: str | None = None
     score_id: str | None = None
     policy_id: str | None = None
+    target_service_name: str = ""
 
 
 @dataclass(frozen=True)

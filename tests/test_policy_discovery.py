@@ -489,3 +489,39 @@ def test_policy_gap_citations_must_resolve_inside_the_trajectory():
     service._save_signal("s1", "a1", "agent", signal)
     assert repo.saved["evidence"][0]["span_id"] == "span-1"
     assert len(json.dumps(repo.saved["evidence"])) < 5_000
+
+
+def test_policy_suggestion_draft_supports_service_scope_and_service_narrowed_agent():
+    service_draft = PolicySuggestionDraft.model_validate({
+        "name": "Log checkout latency",
+        "criteria": "Record slow checkout downstream spans.",
+        "scope": "service",
+        "target_service_name": "checkout-api",
+        "target_agent_name": "",
+        "rationale": "Slow downstream calls recurred in checkout-api.",
+        "signal_ids": ["s1", "s2", "s3"],
+    })
+    assert service_draft.scope == "service"
+    assert service_draft.target_service_name == "checkout-api"
+
+    narrowed = PolicySuggestionDraft.model_validate({
+        "name": "Confirm flight change",
+        "criteria": "Confirm fees before changing bookings.",
+        "scope": "agent",
+        "target_service_name": "travel-ota",
+        "target_agent_name": "booking-agent",
+        "rationale": "Booking agent changed flights unconfirmed.",
+        "signal_ids": ["s1", "s2", "s3"],
+    })
+    assert narrowed.target_service_name == "travel-ota"
+
+    with pytest.raises(ValueError, match="target service"):
+        PolicySuggestionDraft.model_validate({
+            "name": "Invalid service suggestion",
+            "criteria": "Missing service.",
+            "scope": "service",
+            "target_service_name": "",
+            "target_agent_name": "",
+            "rationale": "Rationale.",
+            "signal_ids": ["s1", "s2", "s3"],
+        })

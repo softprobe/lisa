@@ -690,3 +690,93 @@ def test_sampled_push_enables_optional_gap_signal_without_changing_evaluation_re
     }))
     assert queue.deleted == [11]
     assert discovery.repository.completed == [("session-1", False)]
+
+
+def test_worker_evaluates_service_only_and_multi_agent_pushed_sessions():
+    class Queue:
+        def __init__(self):
+            self.deleted = []
+
+        def delete(self, message_id):
+            self.deleted.append(message_id)
+
+    class ActivityStore:
+        def get_activity_thread(self, _activity_id):
+            return None
+
+        def create_activity(self, **activity):
+            self.created = activity
+
+        def clear_session_evaluation_retry_summary(self, _activity_id):
+            pass
+
+    class Traces:
+        def __init__(self, record):
+            self.record = record
+
+        def load(self, _session_id):
+            return self.record
+
+    class Evaluations:
+        def __init__(self):
+            self.calls = []
+
+        def evaluate_session(self, agent_name, session_id, **kwargs):
+            self.calls.append((agent_name, session_id, kwargs))
+            return {"status": "evaluated", "evaluations": [{"status": "pass"}]}
+
+    queue = Queue()
+    evaluations = Evaluations()
+    services = SimpleNamespace(
+        context=SimpleNamespace(workspace_id=lambda: "workspace"),
+        activity_store=ActivityStore(),
+        evaluations=evaluations,
+    )
+    worker = SessionEvaluationWorker(
+        queue,
+        Traces({"service_name": "checkout-api", "service_names": ["checkout-api"], "agent_name": "", "agent_names": [], "payload_hash": "h1"}),
+        services,
+    )
+    asyncio.run(worker._process({
+        "msg_id": 21,
+        "read_ct": 1,
+        "message": {
+            "session_id": "sess-svc",
+            "service_name": "checkout-api",
+            "service_names": ["checkout-api"],
+            "agent_name": "",
+            "agent_names": [],
+            "payload_hash": "h1",
+        },
+    }))
+    assert queue.deleted == [21]
+    assert evaluations.calls[0][0] == ""
+    assert evaluations.calls[0][2]["target_service_name"] == "checkout-api"
+    assert evaluations.calls[0][2]["service_names"] == ["checkout-api"]
+    assert evaluations.calls[0][2]["agent_names"] == []
+
+    multi_worker = SessionEvaluationWorker(
+        queue,
+        Traces({
+            "service_name": "travel-ota",
+            "service_names": ["travel-ota"],
+            "agent_name": "router-agent",
+            "agent_names": ["router-agent", "booking-agent"],
+            "payload_hash": "h2",
+        }),
+        services,
+    )
+    asyncio.run(multi_worker._process({
+        "msg_id": 22,
+        "read_ct": 1,
+        "message": {
+            "session_id": "sess-multi",
+            "service_name": "travel-ota",
+            "service_names": ["travel-ota"],
+            "agent_name": "router-agent",
+            "agent_names": ["router-agent", "booking-agent"],
+            "payload_hash": "h2",
+        },
+    }))
+    assert queue.deleted == [21, 22]
+    assert evaluations.calls[1][2]["agent_names"] == ["router-agent", "booking-agent"]

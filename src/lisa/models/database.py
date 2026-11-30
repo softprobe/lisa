@@ -5,6 +5,7 @@ MAX_ROWS = 100
 POLICY_COLUMNS = (
     "id",
     "scope",
+    "target_service_name",
     "target_agent_name",
     "name",
     "criteria",
@@ -32,6 +33,7 @@ RELATION_COLUMNS = {
         "session_id",
         "policy_id",
         "evaluation_id",
+        "target_service_name",
         "target_agent_name",
         "policy_name",
         "verdict",

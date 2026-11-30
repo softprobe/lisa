@@ -1412,11 +1412,11 @@ def test_activity_benchmark_includes_policy_catalog_schema_case():
     assert case.turns[0].require_tools == ["lisa_db", "resolve_chat_activity"]
     assert "archived_at" in case.turns[0].tool_query_arguments_must_not_include
     assert {
-        "id", "scope", "target_agent_name", "name", "criteria", "approved",
+        "id", "scope", "target_service_name", "target_agent_name", "name", "criteria", "approved",
         "created_at", "updated_at",
     } <= set(case.turns[0].tool_arguments_must_include)
     assert set(case.turns[0].reply_must_include) >= {
-        "id", "scope", "target_agent_name", "name", "criteria", "approved",
+        "id", "scope", "target_service_name", "target_agent_name", "name", "criteria", "approved",
         "created_at", "updated_at", "archived_at", "not stored",
     }
 

@@ -7,6 +7,7 @@ FROM lisa.evaluation_runs AS er
 JOIN lisa.activities AS a ON a.id = er.activity_id
 JOIN lisa.score_outbox AS outbox ON outbox.evaluation_id = er.id
 WHERE er.target_agent_name = %(target_agent_name)s
+  AND (%(target_service_name)s = '' OR er.target_service_name = %(target_service_name)s)
   AND er.session_id = %(session_id)s
   AND outbox.status = 'pending'
 ORDER BY a.created_at ASC;

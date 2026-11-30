@@ -55,7 +55,8 @@ class PolicySuggestionDraft(StrictModel):
 
     name: str = Field(min_length=1, max_length=200)
     criteria: PolicyText
-    scope: Literal["workspace", "agent"]
+    scope: Literal["workspace", "service", "agent"]
+    target_service_name: str = Field(default="", max_length=512)
     target_agent_name: str = Field(default="", max_length=512)
     rationale: str = Field(min_length=1, max_length=4_000)
     signal_ids: list[str] = Field(min_length=MIN_POLICY_SUGGESTION_ERROR_SAMPLES, max_length=100)
@@ -65,8 +66,10 @@ class PolicySuggestionDraft(StrictModel):
     def validate_scope(self) -> PolicySuggestionDraft:
         if len(set(self.signal_ids)) != len(self.signal_ids):
             raise ValueError("Policy suggestions must cite unique error samples")
-        if self.scope == "workspace" and self.target_agent_name:
-            raise ValueError("Workspace suggestions cannot target one agent")
+        if self.scope == "workspace" and (self.target_service_name.strip() or self.target_agent_name.strip()):
+            raise ValueError("Workspace suggestions cannot target a service or agent")
+        if self.scope == "service" and (not self.target_service_name.strip() or self.target_agent_name.strip()):
+            raise ValueError("Service suggestions must name the exact target service without an agent")
         if self.scope == "agent" and not self.target_agent_name.strip():
             raise ValueError("Agent suggestions must name the exact target agent")
         return self
@@ -76,7 +79,8 @@ class PolicySuggestion(StrictModel):
     id: str
     name: str
     criteria: str
-    scope: Literal["workspace", "agent"]
+    scope: Literal["workspace", "service", "agent"]
+    target_service_name: str = ""
     target_agent_name: str
     rationale: str
     signal_count: int = Field(ge=MIN_POLICY_SUGGESTION_ERROR_SAMPLES)

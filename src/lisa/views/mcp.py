@@ -18,7 +18,10 @@ class McpSessionSummary(BaseModel):
     output_tokens: int | None = None
     total_tokens: int | None = None
     total_cost: float | None = None
+    service_name: str | None = None
+    service_names: list[str] = Field(default_factory=list)
     agent_name: str | None = None
+    agent_names: list[str] = Field(default_factory=list)
     user_ids: list[str] = Field(default_factory=list)
     models: list[str] = Field(default_factory=list)
 
@@ -50,6 +53,7 @@ class McpSessionTrajectory(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     session_id: str
+    service_names: list[str] = Field(default_factory=list)
     agent_names: list[str]
     trace_ids: list[str]
     events: list[McpTrajectoryEvent]

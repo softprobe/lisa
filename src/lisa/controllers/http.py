@@ -207,7 +207,7 @@ async def health(response: Response = Response(), require_db: bool = False) -> d
 
 
 @router.post("/internal/v1/session-traces", status_code=202)
-async def push_session_traces(request: Request) -> dict[str, str]:
+async def push_session_traces(request: Request) -> dict[str, Any]:
     """Persist one complete OTLP JSON session and enqueue its policy evaluation."""
     content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if content_type != "application/json":
@@ -364,6 +364,7 @@ async def user_list_policies(
             {
                 "id": row.id,
                 "scope": row.scope,
+                "target_service_name": row.target_service_name,
                 "target_agent_name": row.target_agent_name,
                 "name": row.name,
                 "criteria": row.criteria,

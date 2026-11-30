@@ -35,6 +35,6 @@ GRANT SELECT ON lisa.readable_activity_monitor_links TO {reader};
 GRANT SELECT ON lisa.readable_activity_context TO {reader};
 GRANT SELECT ON lisa.readable_evaluations TO {reader};
 GRANT SELECT ON lisa.readable_evaluation_triage TO {reader};
-GRANT SELECT (id, scope, target_agent_name, name, criteria, approved,
+GRANT SELECT (id, scope, target_service_name, target_agent_name, name, criteria, approved,
               created_at, updated_at) ON lisa.policies TO {reader};
 GRANT SELECT ON lisa.readable_deployment TO {reader};

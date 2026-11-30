@@ -22,6 +22,9 @@ class StoredSessionTrace:
     path: Path
     payload_hash: str
     created: bool
+    service_name: str = ""
+    service_names: tuple[str, ...] = ()
+    agent_names: tuple[str, ...] = ()
 
 
 class SessionTraceConflict(ValueError):
@@ -38,15 +41,15 @@ class SessionTraceStore:
     def persist(self, bundle: dict[str, Any]) -> StoredSessionTrace:
         spans = _normalize_otlp_bundle(bundle)
         session_ids = {_session_id(span) for span in spans}
-        agent_names = {_agent_name(span) for span in spans}
         if len(session_ids) != 1:
             raise ValueError("All spans in a pushed bundle must resolve to the same session ID")
-        if len(agent_names) != 1:
-            raise ValueError("All spans in a pushed bundle must resolve to the same agent")
         session_id = next(iter(session_ids))
-        agent_name = next(iter(agent_names))
-        if not session_id or not agent_name:
-            raise ValueError("Session ID and agent name are required")
+        service_names = tuple(dict.fromkeys(name for span in spans if (name := _service_name(span))))
+        agent_names = tuple(dict.fromkeys(name for span in spans if (name := _explicit_agent_name(span))))
+        if not session_id or (not service_names and not agent_names):
+            raise ValueError("Session ID and at least a service.name or agent.name are required")
+        service_name = service_names[0] if service_names else ""
+        agent_name = agent_names[0] if agent_names else ""
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}", session_id):
             raise ValueError("Session ID contains characters unsafe for a filesystem path")
 
@@ -65,7 +68,24 @@ class SessionTraceStore:
                     raise SessionTraceConflict(
                         "Session ID already has different immutable OTLP content"
                     )
-                return StoredSessionTrace(session_id, agent_name, target, payload_hash, False)
+                stored_services = tuple(
+                    manifest.get("service_names")
+                    or ([manifest["service_name"]] if manifest.get("service_name") else list(service_names))
+                )
+                stored_agents = tuple(
+                    manifest.get("agent_names")
+                    or ([manifest["agent_name"]] if manifest.get("agent_name") else list(agent_names))
+                )
+                return StoredSessionTrace(
+                    session_id,
+                    manifest.get("agent_name", ""),
+                    target,
+                    payload_hash,
+                    False,
+                    service_name=manifest.get("service_name", ""),
+                    service_names=stored_services,
+                    agent_names=stored_agents,
+                )
 
             root.mkdir(parents=True, exist_ok=True)
             temporary = Path(tempfile.mkdtemp(prefix=f".{lock_key}.", dir=root))
@@ -73,7 +93,10 @@ class SessionTraceStore:
                 (temporary / "otlp.json").write_text(canonical, encoding="utf-8")
                 manifest = {
                     "session_id": session_id,
+                    "service_name": service_name,
+                    "service_names": list(service_names),
                     "agent_name": agent_name,
+                    "agent_names": list(agent_names),
                     "payload_hash": payload_hash,
                     "received_at": datetime.now(UTC).isoformat(),
                     "format": "otlp-json",
@@ -91,7 +114,16 @@ class SessionTraceStore:
                     for child in temporary.iterdir():
                         child.unlink(missing_ok=True)
                     temporary.rmdir()
-        return StoredSessionTrace(session_id, agent_name, target, payload_hash, True)
+        return StoredSessionTrace(
+            session_id,
+            agent_name,
+            target,
+            payload_hash,
+            True,
+            service_name=service_name,
+            service_names=service_names,
+            agent_names=agent_names,
+        )
 
     def load(self, session_id: str) -> dict[str, Any]:
         root = self._trace_root()
@@ -107,9 +139,26 @@ class SessionTraceStore:
         if hashlib.sha256(canonical.encode("utf-8")).hexdigest() != manifest.get("payload_hash"):
             raise ValueError("Stored session trace failed its content integrity check")
         spans = _normalize_otlp_bundle(bundle)
+        raw_services = manifest.get("service_names")
+        if isinstance(raw_services, list):
+            service_names = [str(item) for item in raw_services if item]
+        elif manifest.get("service_name"):
+            service_names = [str(manifest["service_name"])]
+        else:
+            service_names = list(dict.fromkeys(name for span in spans if (name := _service_name(span))))
+        raw_agents = manifest.get("agent_names")
+        if isinstance(raw_agents, list):
+            agent_names = [str(item) for item in raw_agents if item]
+        elif manifest.get("agent_name"):
+            agent_names = [str(manifest["agent_name"])]
+        else:
+            agent_names = list(dict.fromkeys(name for span in spans if (name := _explicit_agent_name(span))))
         return {
             "session_id": session_id,
-            "agent_names": [manifest["agent_name"]],
+            "service_name": manifest.get("service_name", service_names[0] if service_names else ""),
+            "service_names": service_names,
+            "agent_name": manifest.get("agent_name", agent_names[0] if agent_names else ""),
+            "agent_names": agent_names,
             "payload_hash": manifest["payload_hash"],
             "trace_ids": list(dict.fromkeys(span["trace_id"] for span in spans)),
             "span_count": len(spans),
@@ -293,15 +342,32 @@ def _session_id(span: dict[str, Any]) -> str:
     ).strip()
 
 
-def _agent_name(span: dict[str, Any]) -> str:
+def _service_name(span: dict[str, Any]) -> str:
     attrs = span["attributes"]
     resource = span["resource_attributes"]
     return str(
-        attrs.get("sp.agent.name")
-        or resource.get("sp.agent.name")
+        attrs.get("service.name")
         or resource.get("service.name")
         or ""
     ).strip()
+
+
+def _explicit_agent_name(span: dict[str, Any]) -> str:
+    attrs = span["attributes"]
+    resource = span["resource_attributes"]
+    return str(
+        attrs.get("agent.name")
+        or resource.get("agent.name")
+        or attrs.get("sp.agent.name")
+        or resource.get("sp.agent.name")
+        or attrs.get("gen_ai.agent.name")
+        or resource.get("gen_ai.agent.name")
+        or ""
+    ).strip()
+
+
+def _agent_name(span: dict[str, Any]) -> str:
+    return _explicit_agent_name(span) or _service_name(span)
 
 
 def _timestamp(value: Any) -> str | None:

@@ -1022,6 +1022,7 @@ class PostgresActivityStore:
         title: str,
         source: str,
         target_agent_name: str,
+        target_service_name: str = "",
         session_id: str,
         policy_name: str,
         policy_id: str,
@@ -1058,6 +1059,7 @@ class PostgresActivityStore:
                     {
                         "id": evaluation_id,
                         "activity_id": activity_id,
+                        "target_service_name": target_service_name,
                         "target_agent_name": target_agent_name,
                         "session_id": session_id,
                         "policy_name": policy_name,
@@ -1073,7 +1075,7 @@ class PostgresActivityStore:
                     )
                     self._create_activity_presentation(
                         connection, activity_id, "policy_evaluation", False, None,
-                        title, None, None, target_agent_name, {},
+                        title, None, None, target_agent_name or target_service_name, {},
                     )
         except UniqueViolation:
             existing = self._get_evaluation_by_request(policy_hash, session_id, normalized_key)
@@ -1131,13 +1133,17 @@ class PostgresActivityStore:
         return self._pending_evaluation_from_row(row)
 
     def find_pending_evaluations_for_session(
-        self, target_agent_name: str, session_id: str
+        self, target_agent_name: str, session_id: str, target_service_name: str = ""
     ) -> list[tuple[EvaluationRun, ScoreOutboxItem]]:
         """Find every ambiguous score write before the new policy/evidence path runs."""
         with self._connect() as connection:
             rows = connection.execute(
                 _sql("find_pending_evaluations_for_session.sql"),
-                {"target_agent_name": target_agent_name, "session_id": session_id},
+                {
+                    "target_service_name": target_service_name,
+                    "target_agent_name": target_agent_name,
+                    "session_id": session_id,
+                },
             ).fetchall()
         return [
             pending
@@ -1159,6 +1165,7 @@ class PostgresActivityStore:
         policy_id: str,
         target_agent_name: str,
         session_id: str,
+        target_service_name: str = "",
     ) -> tuple[EvaluationRun, ScoreOutboxItem] | None:
         """Find the pending score outbox for one policy and session."""
         with self._connect() as connection:
@@ -1166,6 +1173,7 @@ class PostgresActivityStore:
                 _sql("find_pending_evaluation_for_policy.sql"),
                 {
                     "policy_id": policy_id,
+                    "target_service_name": target_service_name,
                     "target_agent_name": target_agent_name,
                     "session_id": session_id,
                 },

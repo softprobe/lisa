@@ -177,3 +177,116 @@ def test_malformed_nested_anyvalue_is_rejected(tmp_path, value):
     )
     with pytest.raises(ValueError, match="OTLP"):
         SessionTraceStore(tmp_path).persist(body)
+
+
+def test_service_only_session_tracks_service_name_without_conflating_agent_name(tmp_path):
+    bundle = {
+        "resourceSpans": [
+            {
+                "resource": {
+                    "attributes": [_attribute("service.name", "checkout-api")]
+                },
+                "scopeSpans": [
+                    {
+                        "spans": [
+                            {
+                                "traceId": "0123456789abcdef0123456789abcdef",
+                                "spanId": "0123456789abcdef",
+                                "name": "POST /checkout",
+                                "startTimeUnixNano": "1761000000000000000",
+                                "endTimeUnixNano": "1761000001000000000",
+                                "attributes": [_attribute("sp.session.id", "service-only-1")],
+                            }
+                        ]
+                    }
+                ],
+            }
+        ]
+    }
+    store = SessionTraceStore(tmp_path)
+    stored = store.persist(bundle)
+
+    assert stored.session_id == "service-only-1"
+    assert stored.service_name == "checkout-api"
+    assert stored.service_names == ("checkout-api",)
+    assert stored.agent_name == ""
+    assert stored.agent_names == ()
+
+    loaded = store.load("service-only-1")
+    assert loaded["service_names"] == ["checkout-api"]
+    assert loaded["agent_names"] == []
+
+    from lisa.services.sessions import SessionService
+
+    sessions = SessionService(store)
+    found = sessions.search(from_time="2020-01-01T00:00:00Z", service_name="checkout-api")
+    assert len(found["items"]) == 1
+    assert found["items"][0]["service_name"] == "checkout-api"
+    assert found["items"][0]["service_names"] == ["checkout-api"]
+    assert found["items"][0]["agent_names"] == []
+    assert found["items"][0]["agent_name"] is None
+
+
+def test_mixed_http_and_multi_agent_bundle_tracks_all_services_and_agents(tmp_path):
+    bundle = {
+        "resourceSpans": [
+            {
+                "resource": {"attributes": [_attribute("service.name", "travel-ota-web")]},
+                "scopeSpans": [
+                    {
+                        "spans": [
+                            {
+                                "traceId": "0123456789abcdef0123456789abcdef",
+                                "spanId": "1111111111111111",
+                                "name": "click search",
+                                "attributes": [_attribute("sp.session.id", "mixed-sess-1")],
+                            }
+                        ]
+                    }
+                ],
+            },
+            {
+                "resource": {"attributes": [_attribute("service.name", "travel-ota-api")]},
+                "scopeSpans": [
+                    {
+                        "spans": [
+                            {
+                                "traceId": "0123456789abcdef0123456789abcdef",
+                                "spanId": "2222222222222222",
+                                "name": "router turn",
+                                "attributes": [
+                                    _attribute("sp.session.id", "mixed-sess-1"),
+                                    _attribute("agent.name", "router-agent"),
+                                ],
+                            },
+                            {
+                                "traceId": "0123456789abcdef0123456789abcdef",
+                                "spanId": "3333333333333333",
+                                "name": "booking turn",
+                                "attributes": [
+                                    _attribute("sp.session.id", "mixed-sess-1"),
+                                    _attribute("gen_ai.agent.name", "booking-agent"),
+                                ],
+                            },
+                        ]
+                    }
+                ],
+            },
+        ]
+    }
+    store = SessionTraceStore(tmp_path)
+    stored = store.persist(bundle)
+
+    assert stored.service_name == "travel-ota-web"
+    assert stored.service_names == ("travel-ota-web", "travel-ota-api")
+    assert stored.agent_name == "router-agent"
+    assert stored.agent_names == ("router-agent", "booking-agent")
+
+    from lisa.services.sessions import SessionService
+
+    sessions = SessionService(store)
+    assert len(sessions.search(from_time="2020-01-01T00:00:00Z", service_name="travel-ota-api")["items"]) == 1
+    assert len(sessions.search(from_time="2020-01-01T00:00:00Z", agent_name="booking-agent")["items"]) == 1
+    trajectory = sessions.get_trajectory("mixed-sess-1")
+    assert trajectory["service_names"] == ["travel-ota-web", "travel-ota-api"]
+    assert trajectory["agent_names"] == ["router-agent", "booking-agent"]

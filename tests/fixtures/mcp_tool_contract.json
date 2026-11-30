@@ -131,16 +131,18 @@
       "additionalProperties": false,
       "properties": {
         "target_agent_name": {
+          "default": "",
           "type": "string"
         },
         "session_id": {
+          "default": "",
+          "type": "string"
+        },
+        "target_service_name": {
+          "default": "",
           "type": "string"
         }
       },
-      "required": [
-        "target_agent_name",
-        "session_id"
-      ],
       "type": "object"
     },
     "outputSchema": {
@@ -244,6 +246,12 @@
       "properties": {
         "session_id": {
           "type": "string"
+        },
+        "service_names": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "agent_names": {
           "items": {
@@ -686,6 +694,10 @@
         "failure_key": {
           "default": "",
           "type": "string"
+        },
+        "target_service_name": {
+          "default": "",
+          "type": "string"
         }
       },
       "required": [
@@ -702,7 +714,7 @@
   },
   {
     "name": "read_policy",
-    "description": "Read workspace policy by default, or one agent's rules by exact name.",
+    "description": "Read workspace policy by default, or one service/agent rule set by exact name.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -711,6 +723,10 @@
           "type": "string"
         },
         "agent_name": {
+          "default": "",
+          "type": "string"
+        },
+        "service_name": {
           "default": "",
           "type": "string"
         }
@@ -876,6 +892,17 @@
           ],
           "default": null
         },
+        "service_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "agent_name": {
           "anyOf": [
             {
@@ -1004,6 +1031,23 @@
                 ],
                 "default": null
               },
+              "service_name": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "service_names": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "agent_name": {
                 "anyOf": [
                   {
@@ -1014,6 +1058,12 @@
                   }
                 ],
                 "default": null
+              },
+              "agent_names": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "user_ids": {
                 "items": {
@@ -1361,6 +1411,7 @@
         "scope": {
           "enum": [
             "workspace",
+            "service",
             "agent"
           ],
           "type": "string"
@@ -1372,6 +1423,10 @@
           "type": "string"
         },
         "agent_name": {
+          "default": "",
+          "type": "string"
+        },
+        "service_name": {
           "default": "",
           "type": "string"
         },

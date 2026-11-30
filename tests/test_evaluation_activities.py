@@ -44,16 +44,26 @@ def test_pending_score_accepts_stale_payload_policy_id():
                 "metadata": {
                     "policy_id": "P1.9",
                     "target_agent_name": "agent",
+                    "target_service_name": "checkout-api",
                 },
             },
             score_id="score",
         ),
     )
 
-    EvaluationService._validate_pending_identity(pending, "agent", "Rule", "P1.10")
+    EvaluationService._validate_pending_identity(
+        pending, "agent", "Rule", "P1.10", target_service_name="checkout-api"
+    )
+
+    with pytest.raises(ValueError, match="selected target service"):
+        EvaluationService._validate_pending_identity(
+            pending, "agent", "Rule", "P1.10", target_service_name="other-api"
+        )
 
     with pytest.raises(ValueError, match="selected policy ID"):
-        EvaluationService._validate_pending_identity(pending, "agent", "Rule", "P1.11")
+        EvaluationService._validate_pending_identity(
+            pending, "agent", "Rule", "P1.11", target_service_name="checkout-api"
+        )
 
 
 @pytest.fixture

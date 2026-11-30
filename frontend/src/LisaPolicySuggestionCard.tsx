@@ -47,7 +47,7 @@ export function LisaPolicySuggestionCard({
       <h4>{suggestion.name}</h4>
       <p className="tle-lisa-suggestion-criteria">{suggestion.criteria}</p>
     </>}
-    <p className="tle-lisa-suggestion-scope">{suggestion.scope === "agent" ? `Suggested for ${suggestion.target_agent_name}` : "Suggested for this workspace"}</p>
+    <p className="tle-lisa-suggestion-scope">{suggestion.scope === "service" ? `Suggested for service ${suggestion.target_service_name || "unnamed"}` : suggestion.scope === "agent" ? `Suggested for ${suggestion.target_service_name ? `${suggestion.target_service_name} · ` : ""}${suggestion.target_agent_name}` : "Suggested for this workspace"}</p>
     {suggestion.overlaps.length > 0 && <section className="tle-lisa-suggestion-overlaps" aria-label="Possible policy overlaps">
       <b>Check existing policies</b>
       {suggestion.overlaps.map((overlap) => <p key={`${overlap.policy_id}-${overlap.relation}`}><code>{overlap.policy_id}</code> · {overlap.relation}: {overlap.rationale}</p>)}
@@ -59,7 +59,7 @@ export function LisaPolicySuggestionCard({
         {signal.evidence.map((evidence) => <article key={`${signal.signal_id}-${evidence.span_id}`}>
           <header><span>{evidence.kind.replaceAll("_", " ")}{evidence.name ? ` · ${evidence.name}` : ""}</span><code>{evidence.span_id}</code></header>
           <pre>{evidence.content || (evidence.payload == null ? evidence.status || "No text captured" : typeof evidence.payload === "string" ? evidence.payload : JSON.stringify(evidence.payload, null, 2))}</pre>
-          <small>Session {signal.session_id} · agent {signal.agent_name}</small>
+          <small>Session {signal.session_id}{signal.service_name ? ` · service ${signal.service_name}` : ""}{signal.agent_name ? ` · agent ${signal.agent_name}` : ""}</small>
         </article>)}
         <button className="tle-lisa-suggestion-source" type="button" onClick={() => onOpenActivity(signal.activity_id)}>Open evaluation activity</button>
       </section>)}

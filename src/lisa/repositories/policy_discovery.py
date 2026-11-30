@@ -35,7 +35,7 @@ class PolicyDiscoveryRepository:
 
     def reserve_sample(
         self, *, session_id: str, agent_name: str, activity_id: str, hourly_limit: int,
-        now: datetime | None = None,
+        service_name: str = "", now: datetime | None = None,
     ) -> bool:
         now = now or datetime.now(UTC)
         hour = now.replace(minute=0, second=0, microsecond=0)
@@ -48,6 +48,7 @@ class PolicyDiscoveryRepository:
                 return True
             row = connection.execute(_sql("reserve_policy_discovery_sample.sql"), {
                 "session_id": session_id,
+                "service_name": service_name,
                 "agent_name": agent_name,
                 "activity_id": activity_id,
                 "sampled_hour": hour,
@@ -63,7 +64,8 @@ class PolicyDiscoveryRepository:
 
     def save_signal(
         self, *, session_id: str, activity_id: str, agent_name: str,
-        summary: str, span_ids: list[str], evidence: list[dict[str, Any]]
+        summary: str, span_ids: list[str], evidence: list[dict[str, Any]],
+        service_name: str = "",
     ) -> str | None:
         with self._connect() as connection, connection.transaction():
             sample = connection.execute(_sql("get_policy_discovery_sample.sql"), {
@@ -73,12 +75,15 @@ class PolicyDiscoveryRepository:
                 raise ValueError("Policy discovery signals require a reserved sample")
             if (
                 str(sample["activity_id"]) != str(activity_id)
+                or sample.get("service_name", "") != service_name
                 or sample["agent_name"] != agent_name
             ):
                 raise ValueError("Policy discovery signal must match its reserved sample")
             row = connection.execute(_sql("insert_policy_discovery_signal.sql"), {
                 "id": str(uuid4()), "session_id": session_id,
-                "activity_id": activity_id, "agent_name": agent_name,
+                "activity_id": activity_id,
+                "service_name": service_name,
+                "agent_name": agent_name,
                 "summary": summary, "span_ids": json.dumps(span_ids),
                 "evidence": json.dumps(evidence),
             }).fetchone()
@@ -114,6 +119,7 @@ class PolicyDiscoveryRepository:
             "id": str(row["id"]),
             "session_id": row["session_id"],
             "activity_id": str(row["activity_id"]),
+            "service_name": row.get("service_name", ""),
             "agent_name": row["agent_name"],
             "summary": row["summary"],
             "span_ids": row["span_ids"],
@@ -163,13 +169,15 @@ class PolicyDiscoveryRepository:
         if set(signal_ids) != set(draft.signal_ids):
             raise ValueError("Policy suggestion evidence does not match its cited signals")
         candidate_identity = json.dumps([
-            draft.scope, draft.target_agent_name, draft.name.casefold().strip(),
+            draft.scope, draft.target_service_name, draft.target_agent_name, draft.name.casefold().strip(),
             " ".join(draft.criteria.casefold().split()),
         ], ensure_ascii=False, separators=(",", ":"))
         candidate_hash = sha256(candidate_identity.encode("utf-8")).hexdigest()
         evidence = [{
             "signal_id": str(row["id"]), "session_id": row["session_id"],
-            "activity_id": str(row["activity_id"]), "agent_name": row["agent_name"],
+            "activity_id": str(row["activity_id"]),
+            "service_name": row.get("service_name", ""),
+            "agent_name": row["agent_name"],
             "summary": row["summary"], "span_ids": row["span_ids"],
             "evidence": row["evidence"],
             "created_at": row["created_at"].isoformat(),
@@ -179,7 +187,9 @@ class PolicyDiscoveryRepository:
             row = connection.execute(_sql("insert_policy_suggestion.sql"), {
                 "id": suggestion_id, "candidate_hash": candidate_hash,
                 "name": draft.name.strip(), "criteria": draft.criteria.strip(),
-                "scope": draft.scope, "target_agent_name": draft.target_agent_name.strip(),
+                "scope": draft.scope,
+                "target_service_name": draft.target_service_name.strip(),
+                "target_agent_name": draft.target_agent_name.strip(),
                 "rationale": draft.rationale.strip(), "signal_ids": json.dumps(signal_ids),
                 "evidence": json.dumps(evidence), "overlap_details": json.dumps(overlaps),
             }).fetchone()
@@ -279,6 +289,7 @@ class PolicyDiscoveryRepository:
                 connection=connection, actor_id=actor_id, scope=suggestion["scope"],
                 agent_name=suggestion["target_agent_name"], name=final_name,
                 criteria=final_criteria,
+                service_name=suggestion.get("target_service_name", ""),
             )
             marked = connection.execute(_sql("mark_policy_suggestion_approved.sql"), {
                 "id": identifier, "policy_id": policy.id, "reviewed_by": actor_id,
@@ -317,13 +328,16 @@ def _policy_record(row: dict[str, Any]) -> PolicyRecord:
         id=row["id"], scope=row["scope"], target_agent_name=row["target_agent_name"],
         name=row["name"], criteria=row["criteria"], approved=row["approved"],
         created_at=row.get("created_at"), updated_at=row.get("updated_at"),
+        target_service_name=row.get("target_service_name"),
     )
 
 
 def _public_suggestion(row: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": str(row["id"]), "name": row["name"], "criteria": row["criteria"],
-        "scope": row["scope"], "target_agent_name": row["target_agent_name"],
+        "scope": row["scope"],
+        "target_service_name": row.get("target_service_name", ""),
+        "target_agent_name": row["target_agent_name"],
         "rationale": row["rationale"], "signal_ids": row["signal_ids"],
         "signal_count": len(row["signal_ids"]), "evidence": row["evidence"],
         "overlaps": row["overlap_details"], "status": row["status"],

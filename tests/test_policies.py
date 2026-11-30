@@ -429,3 +429,58 @@ def test_policy_update_rejects_empty_rule_markdown(policy_database):
             "# Workspace policy\n\n## Inferred rule\n\n",
             "",
         )
+
+
+def test_service_and_agent_policy_scope_precedence_and_constraints(monkeypatch, policy_database):
+    monkeypatch.setenv("LISA_ACTOR_ID", "owner-1")
+    monkeypatch.setenv("LISA_OWNER_USER_IDS", "owner-1")
+    monkeypatch.setenv("LISA_TURN_SOURCE", "web")
+    service = build_services(WorkspaceContext.from_environment()).policy_service
+
+    ws_rule = service.write_policy(
+        scope="workspace", name="Confirm changes", criteria="Workspace baseline.",
+    )
+    svc_rule = service.write_policy(
+        scope="service", service_name="travel-ota", name="Confirm changes", criteria="Service override.",
+    )
+    svc_only_rule = service.write_policy(
+        scope="service", service_name="travel-ota", name="Audit HTTP", criteria="Log errors.",
+    )
+    agent_rule = service.write_policy(
+        scope="agent", agent_name="booking-agent", name="Confirm changes", criteria="Agent override.",
+    )
+    narrowed_rule = service.write_policy(
+        scope="agent", service_name="travel-ota", agent_name="booking-agent",
+        name="Confirm changes", criteria="Agent within travel-ota override.",
+    )
+    for row in (ws_rule, svc_rule, svc_only_rule, agent_rule, narrowed_rule):
+        service.approve_policy(row.id)
+
+    service_effective = {
+        rule.name: rule.criteria
+        for rule in service.approved_rules("", target_service_name="travel-ota")
+    }
+    assert service_effective == {
+        "Confirm changes": "Service override.",
+        "Audit HTTP": "Log errors.",
+    }
+
+    other_service_agent = {
+        rule.name: rule.criteria
+        for rule in service.approved_rules("booking-agent", target_service_name="billing-api")
+    }
+    assert other_service_agent == {"Confirm changes": "Agent override."}
+
+    same_service_agent = {
+        rule.name: rule.criteria
+        for rule in service.approved_rules("booking-agent", target_service_name="travel-ota")
+    }
+    assert same_service_agent == {
+        "Confirm changes": "Agent within travel-ota override.",
+        "Audit HTTP": "Log errors.",
+    }
+
+    with pytest.raises(ValueError, match="service"):
+        service.write_policy(scope="service", name="Missing service", criteria="Nope.")
+    with pytest.raises(ValueError, match="workspace"):
+        service.write_policy(scope="workspace", service_name="travel-ota", name="Bad", criteria="Nope.")

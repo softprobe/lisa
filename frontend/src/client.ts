@@ -74,7 +74,8 @@ export type LisaActivityDetail = {
 
 export type LisaPolicyRecord = {
   id: string;
-  scope: string;
+  scope: "workspace" | "service" | "agent" | string;
+  target_service_name?: string | null;
   target_agent_name?: string | null;
   name: string;
   criteria: string;
@@ -91,6 +92,7 @@ export type LisaPolicySuggestionEvidence = {
   signal_id?: string;
   session_id: string;
   activity_id: string;
+  service_name?: string;
   agent_name: string;
   summary?: string;
   span_id: string;
@@ -105,7 +107,8 @@ export type LisaPolicySuggestion = {
   id: string;
   name: string;
   criteria: string;
-  scope: "workspace" | "agent";
+  scope: "workspace" | "service" | "agent";
+  target_service_name?: string;
   target_agent_name: string;
   rationale: string;
   signal_count: number;
@@ -113,6 +116,7 @@ export type LisaPolicySuggestion = {
     signal_id: string;
     session_id: string;
     activity_id: string;
+    service_name?: string;
     agent_name: string;
     summary: string;
     span_ids: string[];
@@ -143,6 +147,7 @@ export type LisaQaObservation = {
   id: string;
   session_id: string;
   activity_id: string;
+  service_name?: string;
   agent_name: string;
   summary: string;
   span_ids: string[];

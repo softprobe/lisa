@@ -14,10 +14,17 @@ def render_evaluation_context(inputs: dict) -> str:
         if limitations
         else ""
     )
+    target_service = str(inputs.get("target_service_name") or "").strip()
+    target_agent = str(inputs.get("target_agent_name") or "").strip()
+    target_lines = ""
+    if target_service:
+        target_lines += f"Target service: {target_service}\n\n"
+    if target_agent or not target_service:
+        target_lines += f"Target agent: {target_agent or 'none'}\n\n"
     return (
         "# Evaluation run context\n\n"
         f"Policy: {inputs['policy_name']}\n\n"
-        f"Target agent: {inputs['target_agent_name']}\n\n"
+        f"{target_lines}"
         f"Policy ID: {inputs['policy_id']}\n\n"
         f"Session: {inputs['session_id']}\n\n"
         f"Trace: {inputs['trace_id']}\n\n"
